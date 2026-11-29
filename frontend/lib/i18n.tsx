@@ -609,6 +609,7 @@ melbet	kz	34	20,000	0.45`,
     ampMore: (n: number) => `+${n} more`,
     ampSince: (day: string) => `since ${day}`,
     ampBefore: (day: string) => `before ${day}`,
+    ampOlder: "Older than this check: on the day it was checked, the rotator had already moved its site to another AMP domain.",
     ampConfigHint: (site: string, period: string) =>
       `From the rotator's AMP config: an earlier AMP domain of ${site}, in use ${period} — before SERP Monitor started checking. Its exact dates are not known.`,
     ampPeriodHint: (site: string, period: string) =>
@@ -2233,6 +2234,7 @@ melbet	kz	34	20 000	0,45`,
     ampMore: (n: number) => `и ещё ${n}`,
     ampSince: (day: string) => `с ${day}`,
     ampBefore: (day: string) => `до ${day}`,
+    ampOlder: "Старше этой проверки: в день проверки ротатор уже перевёл сайт на другой AMP-домен.",
     ampConfigHint: (site: string, period: string) =>
       `Из AMP-конфига ротатора: прежний AMP-домен сайта ${site}, был в работе ${period} — до того, как SERP Monitor начал проверку. Точные даты неизвестны.`,
     ampPeriodHint: (site: string, period: string) =>

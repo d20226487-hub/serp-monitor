@@ -1,6 +1,6 @@
 "use client";
 import { ReactNode, useState } from "react";
-import { AmpPeriod, ampPeriodText } from "@/lib/amp-period";
+import { AmpPeriod, ampOlderThanCheck, ampPeriodText } from "@/lib/amp-period";
 import {
   AverageHit, AverageRow, AverageSerpGroup, ProjectAverages, ProjectPositions, SerpGroup,
   SerpIdentity,
@@ -223,16 +223,25 @@ const AMP_TAG =
  *  site's (user, 2026-10-14: "give the date when the domain was AMP for the
  *  main domain"). The tooltip is one line naming the site, in bold (user,
  *  2026-10-16: "Make the hover shorter … make bold the main domain"). */
-function AmpTag({ host, site, period }: { host: string; site: string; period: AmpPeriod | null }) {
+function AmpTag({ host, site, period, checkedAt }: {
+  host: string; site: string; period: AmpPeriod | null;
+  /** When the SERP it is on was checked: a date older than that is orange. */
+  checkedAt?: string | null;
+}) {
   const { t } = useT();
   const when = ampPeriodText(period, t.positions.ampSince, t.positions.ampBefore);
+  const older = ampOlderThanCheck(period, checkedAt);
   return (
     <Tip
-      text={<>{host} — {t.positions.ampOfSite} <strong>{site}</strong></>}
+      text={<>{host} — {t.positions.ampOfSite} <strong>{site}</strong>{older && <><br />{t.positions.ampOlder}</>}</>}
       label={`${host} — ${t.positions.ampOfSite} ${site}`}
       className={AMP_TAG}
     >
-      AMP{when && <span className="font-normal">{" · "}{when}</span>}
+      AMP{when && (
+        <span className={older ? "font-semibold text-orange-600 dark:text-orange-400" : "font-normal"}>
+          {" · "}{when}
+        </span>
+      )}
     </Tip>
   );
 }
@@ -305,7 +314,7 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                       </a>
                       {/* An AMP domain is not on the project's list, so every
                           pill of one has to say whose it is. */}
-                      {h.amp_of && <AmpTag host={h.domain} site={h.amp_of} period={h.amp_period} />}
+                      {h.amp_of && <AmpTag host={h.domain} site={h.amp_of} period={h.amp_period} checkedAt={r.checked_at} />}
                       {/* Marked even when the raw host is hidden: a reader
                           must be able to see that a substitution happened
                           without having to go looking for it. On the result

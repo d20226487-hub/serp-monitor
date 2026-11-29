@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ampDay, ampPeriodText } from "./amp-period";
+import { ampDay, ampOlderThanCheck, ampPeriodText } from "./amp-period";
 
 const since = (day: string) => `since ${day}`;
 
@@ -34,5 +34,30 @@ describe("ampPeriodText", () => {
   it("reads a server time as UTC", () => {
     // Stored naive UTC: the same moment with and without the Z.
     expect(ampDay("2026-10-13T23:30:00")).toBe(ampDay("2026-10-13T23:30:00Z"));
+  });
+});
+
+describe("ampOlderThanCheck", () => {
+  // Noon UTC, so the reader's day is the same calendar day in any time zone
+  // from UTC-11 to UTC+11.
+  const day = (d: number) => `2026-10-${String(d).padStart(2, "0")}T12:00:00`;
+
+  it("is older when the rotator last named it on a day before the check", () => {
+    expect(ampOlderThanCheck({ from: day(10), to: day(12) }, day(16))).toBe(true);
+  });
+
+  it("is not older on the last day it was named, nor while it still is", () => {
+    expect(ampOlderThanCheck({ from: day(14), to: day(14) }, day(14))).toBe(false);
+    expect(ampOlderThanCheck({ from: day(10), to: null }, day(16))).toBe(false);
+  });
+
+  it("from an AMP config — in use before a day — is older from that day on", () => {
+    expect(ampOlderThanCheck({ from: day(12), to: day(12), source: "config" }, day(12))).toBe(true);
+    expect(ampOlderThanCheck({ from: day(12), to: day(12), source: "config" }, day(11))).toBe(false);
+  });
+
+  it("says nothing without a period or a check time", () => {
+    expect(ampOlderThanCheck(null, day(16))).toBe(false);
+    expect(ampOlderThanCheck({ from: day(10), to: day(12) }, null)).toBe(false);
   });
 });

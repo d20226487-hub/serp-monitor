@@ -38,3 +38,24 @@ export function ampPeriodText(
   const to = ampDay(period.to);
   return from === to ? from : `${from}–${to}`;
 }
+
+/** The reader's calendar day of a server time, as a comparable number. */
+function localDay(iso: string): number {
+  const at = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
+  return at.getFullYear() * 10_000 + (at.getMonth() + 1) * 100 + at.getDate();
+}
+
+/** Whether, on the day of a check, the host was no longer its site's AMP
+ *  domain — the SERP still shows one the rotator had moved on from (user,
+ *  2026-11-29: "If the AMP is older than the latest check, can you color the
+ *  date with orange?"). Days are the reader's, as ampDay prints them.
+ *
+ *  Named last on an earlier day than the check: older. Known from an AMP
+ *  config as in use "before" a day: older from that day on. Still named
+ *  (`to` null), or named on the day of the check itself: not older. */
+export function ampOlderThanCheck(period: AmpPeriod | null | undefined, checkedAt: string | null | undefined): boolean {
+  if (!period?.from || !checkedAt) return false;
+  const checked = localDay(checkedAt);
+  if (period.source === "config") return checked >= localDay(period.to ?? period.from);
+  return period.to !== null && localDay(period.to) < checked;
+}
