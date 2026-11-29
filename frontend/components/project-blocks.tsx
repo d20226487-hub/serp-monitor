@@ -109,12 +109,21 @@ function AmpLine({ r }: { r: BlockRow }) {
 /** Where a row stands. With `engine` — a row of that engine's subgroup — the
  *  heading already names the engine, so the note names the OTHER engines
  *  that show the domain, and where. */
-function Standing({ r, engine }: { r: BlockRow; engine?: string }) {
+function Standing({ r, engine, why }: { r: BlockRow; engine?: string; why?: boolean }) {
   const { t } = useT();
+  const x = t.tools.blocks;
   const name = (e: string) => (e === "yandex" ? t.variantLabel.yandex : e === "google" ? t.variantLabel.google : e);
-  // No SERP on record around the check shows it: nothing to say here.
+  // No SERP on record around the check shows it. With `why` — the Overview's
+  // "in no SERP" list — say which of the two reasons it is (user,
+  // 2026-11-29: "label each row"): checked without a SERP, or sent because a
+  // SERP showed it and gone from the latest check of every query since.
   if (r.best_position === null || r.best_position === undefined) {
-    return <span className="text-slate-400 dark:text-slate-600">—</span>;
+    if (!why) return <span className="text-slate-400 dark:text-slate-600">—</span>;
+    return (
+      <Tip text={r.direct ? x.nowhereDirectHint : x.nowhereDroppedHint}>
+        <Pill tone="neutral" icon={r.direct ? "clock" : "down"}>{r.direct ? x.nowhereDirect : x.nowhereDropped}</Pill>
+      </Tip>
+    );
   }
   // An AMP domain that no SERP shows itself stands where its main domain does.
   const viaMain = !!r.main_domain && !r.own_standing;
@@ -417,7 +426,7 @@ function Failing({ r }: { r: BlockRow }) {
   );
 }
 
-function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engine?: string }) {
+function FailingTable({ rows, amp, engine, why }: { rows: BlockRow[]; amp: boolean; engine?: string; why?: boolean }) {
   const { t } = useT();
   const x = t.tools.blocks;
   return (
@@ -445,7 +454,7 @@ function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; e
                 <AmpLine r={r} />
               </td>
               <td className={TD}><Failing r={r} /></td>
-              <td className={TD}><Standing r={r} engine={engine} /></td>
+              <td className={TD}><Standing r={r} engine={engine} why={why} /></td>
               <td className={`${TD} whitespace-nowrap tabular-nums`}>{shortTime(r.checked_at)}</td>
             </tr>
           ))}
@@ -469,11 +478,12 @@ function CountBadge({ n }: { n: number }) {
 }
 
 /** Level 1: main domains / AMP domains. */
-function KindHeading({ children, n }: { children: ReactNode; n: number }) {
+function KindHeading({ children, n, after }: { children: ReactNode; n: number; after?: ReactNode }) {
   return (
     <h3 className="flex items-center gap-2 border-b border-slate-200 pb-2 text-lg font-semibold tracking-tight text-slate-900 dark:border-slate-800 dark:text-slate-50">
       {children}
       <CountBadge n={n} />
+      {after}
     </h3>
   );
 }
@@ -503,7 +513,7 @@ function EngineHeading({ engine, label, n, children }: {
 /** Level 3: one table per country (user, 2026-11-29: "split … to AMP-домены
  *  + GEO tables; for Основные домены: Search Engine + GEO tables"), each under
  *  the country's code and how many rows it holds. */
-function GeoTables({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engine?: string }) {
+function GeoTables({ rows, amp, engine, why }: { rows: BlockRow[]; amp: boolean; engine?: string; why?: boolean }) {
   return (
     <div className="space-y-3">
       {byGeo(rows).map(([geo, list]) => (
@@ -514,7 +524,7 @@ function GeoTables({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engi
             </span>
             <span className="text-sm tabular-nums text-slate-500 dark:text-slate-400">{list.length}</span>
           </div>
-          <FailingTable rows={list} amp={amp} engine={engine} />
+          <FailingTable rows={list} amp={amp} engine={engine} why={why} />
         </div>
       ))}
     </div>
@@ -574,7 +584,9 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
   // Google and Yandex are handled differently (user, 2026-11-29), so the
   // main domains are read per engine. See lib/engine-groups.
   const split = useMemo(() => byEngine(data?.rows ?? []), [data]);
-  const inBoth = split.groups.reduce((n, g) => n + g.rows.length, 0) > main.length - split.nowhere.length;
+  // Main domains some SERP shows; the rest are listed apart, after the AMP ones.
+  const inSerps = main.length - split.nowhere.length;
+  const inBoth = split.groups.reduce((n, g) => n + g.rows.length, 0) > inSerps;
   const total = main.length + amp.length;
   const anyChecks = !!data && (data.checked > 0 || data.amp_checked > 0);
   const link = (
@@ -642,8 +654,8 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
               {data.unchecked > 0 && <> {x.failingUnchecked(data.unchecked)}</>} {link}
             </p>
             <div className="space-y-3">
-              <KindHeading n={main.length}>{x.failingMain}</KindHeading>
-              {main.length > 0 ? (
+              <KindHeading n={inSerps}>{x.failingMain}</KindHeading>
+              {inSerps > 0 ? (
                 <div className="space-y-6 border-l-2 border-slate-200 pl-4 dark:border-slate-800">
                   {inBoth && <p className={HINT}>{x.failingBothEngines}</p>}
                   {split.groups.map(g => (
@@ -658,14 +670,6 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
                         : <p className={HINT}>{x.failingNoneInEngine}</p>}
                     </div>
                   ))}
-                  {split.nowhere.length > 0 && (
-                    <div className="space-y-2.5">
-                      <EngineHeading label={x.failingNowhere} n={split.nowhere.length}>
-                        <Tip text={x.failingNowhereHint} />
-                      </EngineHeading>
-                      <GeoTables rows={split.nowhere} amp={false} />
-                    </div>
-                  )}
                 </div>
               ) : <p className={HINT}>{x.failingNoneOfKind}</p>}
             </div>
@@ -678,6 +682,19 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
                     <GeoTables rows={amp} amp />
                   </div>
                 ) : <p className={HINT}>{x.failingNoneOfKind}</p>}
+              </div>
+            )}
+            {/* Main domains no SERP around the period shows, each saying why;
+                after the AMP domains (user, 2026-11-29: "move it below the
+                AMP table"). */}
+            {split.nowhere.length > 0 && (
+              <div className="space-y-3 pt-2">
+                <KindHeading n={split.nowhere.length} after={<Tip text={x.failingNowhereHint} />}>
+                  {x.failingNowhere}
+                </KindHeading>
+                <div className="border-l-2 border-slate-200 pl-4 dark:border-slate-800">
+                  <GeoTables rows={split.nowhere} amp={false} why />
+                </div>
               </div>
             )}
           </>
