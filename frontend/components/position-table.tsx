@@ -386,14 +386,14 @@ function PageCell({ r, showRaw, top }: { r: PositionRow; showRaw: boolean; top: 
           type="button"
           onClick={() => setOpen(o => !o)}
           aria-expanded={open}
-          className={`rounded-full border border-dashed px-2 py-0.5 text-xs transition ${
-            oursFolded > 0 && !open
-              // Some of ours are below the cut: say so in their colour.
-              ? "border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
-              : "border-[#c9ad8c] text-[#6b4423] hover:bg-[#f1e6da] dark:border-[#6b4e33] dark:text-[#dcb994] dark:hover:bg-[#36261a]"
-          }`}
+          // Just "More" (user, 2026-11-29); how many, and how many of them
+          // ours, on hover.
+          title={open ? undefined : t.positions.rivalsMoreHint(folded.length, oursFolded)}
+          // One neutral colour (user, 2026-11-29: "make one color of Еще
+          // button"): not brown, as what it hides may be ours too.
+          className="rounded-full border border-dashed border-slate-300 px-2 py-0.5 text-xs text-slate-600 transition hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
         >
-          {open ? t.positions.rivalsFold : t.positions.rivalsMore(folded.length, oursFolded)}
+          {open ? t.positions.rivalsFold : t.positions.rivalsMore}
         </button>
       )}
     </div>
