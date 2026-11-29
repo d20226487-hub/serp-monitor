@@ -5,6 +5,7 @@ import { api, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAm
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle, inputClass } from "@/components/ui";
 import { Icon } from "@/components/icons";
+import { endpointState, isToday, notSwitched } from "@/lib/amp-today";
 import { localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
 
 /**
@@ -410,9 +411,18 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
   // have none: no empty card on their pages.
   if (!data || data.endpoints.length === 0) return err ? <Callout tone="bad" icon="alert">{err}</Callout> : null;
 
-  const failed = data.endpoints.filter(e => e.fetched_at && !e.ok);
+  // Three different reasons an AMP domain on this card can be other than
+  // today's, each with its own box: the request failed (red), no request has
+  // been made today (neutral), or the rotator answered today and simply did
+  // not switch some sites (amber). Only the last one is about the rotator.
+  const failed = data.endpoints.filter(e => endpointState(e) === "failed");
+  const notAsked = data.endpoints.filter(e => endpointState(e) === "not_today");
+  const sameAsBefore = notSwitched(data);
   const never = data.endpoints.every(e => !e.fetched_at);
-  const latest = data.endpoints.map(e => e.fetched_at).filter(Boolean).sort().pop();
+  // When the shown answer actually ARRIVED — the latest confirmation of a
+  // row — not the latest attempt: after a failed request "received at 09:21"
+  // beside "the 09:21 request failed" said two opposite things.
+  const latest = data.rows.map(r => r.fetched_at).filter(Boolean).sort().pop();
   const several = data.endpoints.length > 1;
 
   return (
@@ -435,10 +445,23 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
         </p>
         {err && <Callout tone="bad" icon="alert">{err}</Callout>}
         {failed.map(e => (
-          <Callout key={e.id} tone="warn" icon="alert">
+          <Callout key={e.id} tone="bad" icon="alert">
             {x.projectFailed(e.url, shortTime(e.fetched_at))} {e.error}
           </Callout>
         ))}
+        {notAsked.map(e => (
+          <Callout key={e.id} tone="neutral" icon="clock">
+            {x.projectNotToday(e.url, shortTime(e.fetched_at), e.next_run ? shortTime(e.next_run) : null)}
+          </Callout>
+        ))}
+        {sameAsBefore.length > 0 && (
+          <Callout tone="warn" icon="alert">
+            {x.projectNotSwitched(
+              sameAsBefore.length,
+              sameAsBefore.slice(0, 5).map(r => r.domain).join(", ") + (sameAsBefore.length > 5 ? "…" : ""),
+            )}
+          </Callout>
+        )}
         {data.rows.length === 0 ? (
           <Empty>{never ? x.projectNever : x.projectEmpty}</Empty>
         ) : (
@@ -457,7 +480,13 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
                   <tr key={`${r.endpoint_id}|${r.domain}`}>
                     <td className={`${TD} break-all font-mono text-xs`}>{r.domain}</td>
                     <td className={`${TD} break-all font-mono text-xs font-semibold`}>{r.amp_domain}</td>
-                    <td className={`${TD} whitespace-nowrap text-xs tabular-nums text-slate-600 dark:text-slate-400`}>{shortTime(r.since)}</td>
+                    {/* Amber when not today's, whatever the reason — the box
+                        above says which reason it is. */}
+                    <td className={`${TD} whitespace-nowrap text-xs tabular-nums ${
+                      isToday(r.since)
+                        ? "text-slate-600 dark:text-slate-400"
+                        : "font-semibold text-amber-700 dark:text-amber-400"
+                    }`}>{shortTime(r.since)}</td>
                     {several && <td className={`${TD} break-all font-mono text-xs text-slate-600 dark:text-slate-400`}>{r.rotator}</td>}
                   </tr>
                 ))}

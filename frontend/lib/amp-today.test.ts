@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { AmpEndpoint, ProjectAmpDomains } from "@/lib/api";
+import { endpointState, isToday, notSwitched } from "@/lib/amp-today";
+
+// Noon local time, so a few hours either way stay on the same local day
+// whatever time zone the tests run in.
+const NOW = new Date(2026, 10, 29, 12, 0, 0);
+const iso = (d: Date) => d.toISOString().replace("Z", ""); // naive UTC, as the server sends
+const today = iso(new Date(2026, 10, 29, 9, 0, 0));
+const yesterday = iso(new Date(2026, 10, 28, 9, 0, 0));
+
+function endpoint(over: Partial<AmpEndpoint> = {}): AmpEndpoint {
+  return {
+    id: 1, project_id: 1, project_name: "P", url: "https://rotator.example/api/", time: "02:00",
+    next_run: null, fetched_at: today, ok: true, status_code: 200, error: null, sent: 3,
+    amp_count: 3, config: null, ...over,
+  };
+}
+
+function row(domain: string, since: string, endpoint_id = 1) {
+  return { domain, amp_domain: `amp-${domain}`, since, fetched_at: today, endpoint_id, rotator: null };
+}
+
+describe("isToday", () => {
+  it("reads naive server timestamps as UTC, in the reader's day", () => {
+    expect(isToday(today, NOW)).toBe(true);
+    expect(isToday(yesterday, NOW)).toBe(false);
+    expect(isToday(null, NOW)).toBe(false);
+  });
+});
+
+describe("endpointState", () => {
+  it("tells the four cases apart", () => {
+    expect(endpointState(endpoint({ fetched_at: null, ok: null }), NOW)).toBe("never");
+    expect(endpointState(endpoint({ ok: false, error: "ConnectError" }), NOW)).toBe("failed");
+    expect(endpointState(endpoint({ fetched_at: yesterday }), NOW)).toBe("not_today");
+    expect(endpointState(endpoint(), NOW)).toBe("today");
+  });
+
+  it("a failure reads as a failure even when it was yesterday", () => {
+    expect(endpointState(endpoint({ fetched_at: yesterday, ok: false }), NOW)).toBe("failed");
+  });
+});
+
+describe("notSwitched", () => {
+  it("blames the rotator only for rows of an endpoint that answered today", () => {
+    const data: ProjectAmpDomains = {
+      endpoints: [endpoint({ id: 1 }), endpoint({ id: 2, ok: false }), endpoint({ id: 3, fetched_at: yesterday })],
+      rows: [
+        row("fresh.example", today, 1),
+        row("same-as-before.example", yesterday, 1),
+        row("from-a-failed-rotator.example", yesterday, 2),
+        row("not-asked-today.example", yesterday, 3),
+      ],
+    };
+    expect(notSwitched(data, NOW).map(r => r.domain)).toEqual(["same-as-before.example"]);
+  });
+});

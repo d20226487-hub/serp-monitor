@@ -1211,6 +1211,10 @@ melbet	kz	34	20,000	0.45`,
       fetchedAt: (when: string) => `fetched ${when}`,
       projectFailed: (url: string, when: string) =>
         `The last fetch from ${url} failed (${when}), so what is shown from it is the answer before that.`,
+      projectNotToday: (url: string, last: string, next: string | null) =>
+        `${url} has not been asked today yet: the last request was ${last}${next ? `, the next is ${next}` : ""}. So the AMP domains below come from that earlier answer and are not today's.`,
+      projectNotSwitched: (n: number, list: string) =>
+        `${n} AMP ${n === 1 ? "domain is" : "domains are"} not today's: the rotator answered today, but named the same AMP domain as before for ${list}. ${n === 1 ? "Its date" : "Their dates"} in “Active since” ${n === 1 ? "is" : "are"} highlighted.`,
       projectNever: "Nothing has been fetched yet. Press “Fetch now”.",
       projectEmpty: "The rotator answered, but named no AMP domain for any of this project's domains.",
     },
@@ -2830,6 +2834,10 @@ melbet	kz	34	20 000	0,45`,
       fetchedAt: (when: string) => `получено ${when}`,
       projectFailed: (url: string, when: string) =>
         `Последний запрос к ${url} не удался (${when}), поэтому ниже — его предыдущий ответ.`,
+      projectNotToday: (url: string, last: string, next: string | null) =>
+        `Сегодня ${url} ещё не опрашивался: последний запрос — ${last}${next ? `, следующий — ${next}` : ""}. Поэтому AMP-домены ниже — из того ответа, не сегодняшние.`,
+      projectNotSwitched: (n: number, list: string) =>
+        `${n} ${pluralRu(n, ["AMP-домен не сегодняшний", "AMP-домена не сегодняшние", "AMP-доменов не сегодняшние"])}: ротатор ответил сегодня, но назвал те же AMP-домены, что и раньше, — для ${list}. ${n === 1 ? "Его дата в «Активен с» выделена" : "Их даты в «Активен с» выделены"}.`,
       projectNever: "Запросов ещё не было. Нажмите «Получить сейчас».",
       projectEmpty: "Ротатор ответил, но не назвал AMP-домен ни для одного домена проекта.",
     },
