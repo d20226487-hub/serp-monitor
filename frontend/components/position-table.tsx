@@ -296,24 +296,17 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                         title={h.url ?? undefined}
                         className="inline-flex items-center gap-1.5 transition hover:underline"
                       >
-                        <span className="font-semibold tabular-nums">{h.position}</span>
+                        {/* Every place the domain holds on this page, best
+                            first: "1, 2" rather than "1" with a marker you
+                            have to hover to read. The colour stays the best's. */}
+                        <span className="font-semibold tabular-nums">
+                          {(h.positions?.length ? h.positions : [h.position]).join(", ")}
+                        </span>
                         <span className="font-mono">{h.domain}</span>
                       </a>
                       {/* An AMP domain is not on the project's list, so the
                           pill has to say whose it is. */}
                       {h.amp_of && <AmpTag host={h.domain} site={h.amp_of} period={h.amp_period} />}
-                      {/* A site holding several listings has taken several
-                          slots off the page. The pill reports its best one, so
-                          the others would be invisible without this. */}
-                      {h.positions.length > 1 && (
-                        <Tip
-                          text={t.positions.multiSlotHint(h.positions.join(", "), h.share)}
-                          label={t.positions.multiSlot(h.positions.length)}
-                          className="tabular-nums opacity-70"
-                        >
-                          ×{h.positions.length}
-                        </Tip>
-                      )}
                       {/* Marked even when the raw host is hidden: a reader
                           must be able to see that a substitution happened
                           without having to go looking for it. */}

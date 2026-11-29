@@ -593,9 +593,6 @@ melbet	kz	34	20,000	0.45`,
       `${held} of the ${total} result(s) this run captured belong to a project domain. This is the raw count behind the percentage above, which weights the same slots by position.`,
     shortPageHint: (total: number) =>
       `⚠ This run captured only ${total} result(s), so the weight of the missing slots is spread over the ones that were there and every figure on this row is measured against a smaller page. A genuinely short SERP and a scrape that came back thin both look like this — the count is what tells them apart.`,
-    multiSlot: (n: number) => `${n} slots`,
-    multiSlotHint: (positions: string, share: number) =>
-      `This domain holds ${positions} on this page — worth ${share}% of it between them. The pill shows its best slot; the others count towards monopolisation too.`,
     serpShare: (share: string) => `Monopolisation ${share}`,
     serpShareHint:
       "Averaged over the keywords on this SERP: on a typical one, this much of the page belongs to the project's domains. Each keyword is its own page, so these are averaged rather than added up. Taken from the most recent run of each keyword inside the range.",
@@ -2204,9 +2201,6 @@ melbet	kz	34	20 000	0,45`,
       `${held} из ${total} результатов, снятых этим прогоном, принадлежат доменам проекта. Это исходный счёт, стоящий за процентом выше, где те же позиции взвешены по их месту на странице.`,
     shortPageHint: (total: number) =>
       `⚠ Этот прогон снял всего ${total} ${pluralRu(total, ["результат", "результата", "результатов"])}, поэтому вес недостающих позиций распределён между теми, что есть, и все показатели в этой строке считаются от меньшей страницы. Так выглядит и по-настоящему короткая выдача, и неполное снятие — различить их позволяет именно количество.`,
-    multiSlot: (n: number) => `Позиций: ${n}`,
-    multiSlotHint: (positions: string, share: number) =>
-      `Этот домен занимает на странице позиции ${positions} — вместе это ${share}% страницы. В плашке показана лучшая из них, но в монополизацию входят все.`,
     serpShare: (share: string) => `Монополизация ${share}`,
     serpShareHint:
       "Среднее по запросам этой выдачи: на типичном запросе столько страницы принадлежит доменам проекта. Каждый запрос — это своя страница, поэтому значения усредняются, а не складываются. Берётся последний прогон каждого запроса внутри периода.",
