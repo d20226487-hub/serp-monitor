@@ -6,11 +6,12 @@ The project's "CSV uploads" tab lists them and can remove one (user,
 or the right file dated on the wrong day."""
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import func
+from sqlalchemy import func, insert
 from sqlalchemy.orm import Session
 
 from .. import serp_csv
@@ -23,6 +24,9 @@ router = APIRouter(tags=["projects"])
 
 PROVIDER = "csv"
 MAX_BYTES = 20 * 1024 * 1024
+#: Rows written at a time: an upload goes into the database as it is read, so
+#: memory holds a batch, not the file's rows (a 20 MB file is ~250k of them).
+WRITE_BATCH = 5000
 
 
 def _countries() -> tuple[dict[str, str], dict[str, str]]:
@@ -101,24 +105,62 @@ def upload_serp_csv(
     if len(raw) > MAX_BYTES:
         raise HTTPException(413, "The file is larger than 20 MB.")
     countries, names = _countries()
-    try:
-        parsed = serp_csv.parse(serp_csv.decode(raw), countries)
-    except serp_csv.MissingColumns as e:
-        found = ", ".join(e.found) or "none"
-        raise HTTPException(400, f"The file has no column for: {', '.join(e.missing)}. Columns found: {found}.")
-    report = {
-        "empty": parsed.empty,
-        "unknown_geos": parsed.unknown_geos,
-        "bad": [{"line": line, "why": why} for line, why in parsed.bad[:20]],
-        "bad_total": len(parsed.bad),
-    }
-    if not parsed.rows:
-        raise HTTPException(400, {"message": "No rows could be read from the file.", **report})
-
+    text = serp_csv.decode(raw)
+    del raw
     when = _checked_at(checked_on, tz)
     job = _job(db, project)
-    geos = sorted({r.geo for r in parsed.rows})
-    queries = {(r.keyword, r.geo) for r in parsed.rows}
+    # The run first, its counts after: the rows go in as they are read, a
+    # batch at a time, so a large file never sits in memory as rows — the
+    # whole upload is still one transaction, and none of it is kept when it
+    # turns out to have nothing to keep.
+    run = JobRun(job_id=job.id, status="done", triggered_by="manual", phase="scrape", provider=PROVIDER,
+                 started_at=when, finished_at=when,
+                 # The day above is the day the SERPs were read; this is now.
+                 uploaded_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                 queries_total=0, queries_done=0, queries_failed=0)
+    db.add(run)
+    db.flush()
+    report = serp_csv.Report()
+    keywords: set[str] = set()
+    queries: set[tuple[str, str]] = set()
+    per_geo: Counter[str] = Counter()
+    deepest = 0
+    batch: list[dict] = []
+    try:
+        for r in serp_csv.rows(text, countries, report):
+            batch.append(dict(
+                run_id=run.id, keyword=r.keyword, engine=engine, device=device,
+                # Country-level: the export names a country and nothing finer.
+                location=names.get(r.geo, r.geo), country_code=r.geo.lower(), language=None, google_domain=None,
+                position=r.position, url=r.url, title=None, description=None, domain=r.domain, shown_host=None,
+                provider=PROVIDER))
+            keywords.add(r.keyword)
+            queries.add((r.keyword, r.geo))
+            per_geo[r.geo] += 1
+            deepest = max(deepest, r.position)
+            if len(batch) >= WRITE_BATCH:
+                db.execute(insert(Result), batch)
+                batch.clear()
+    except serp_csv.MissingColumns as e:
+        db.rollback()
+        found = ", ".join(e.found) or "none"
+        raise HTTPException(400, f"The file has no column for: {', '.join(e.missing)}. Columns found: {found}.")
+    if batch:
+        db.execute(insert(Result), batch)
+    del text, batch
+    report_out = {
+        "empty": report.empty,
+        "unknown_geos": dict(report.unknown),
+        "bad": [{"line": line, "why": why} for line, why in report.bad],
+        "bad_total": report.bad_total,
+    }
+    rows_total = sum(per_geo.values())
+    if not rows_total:
+        db.rollback()
+        raise HTTPException(400, {"message": "No rows could be read from the file.", **report_out})
+
+    geos = sorted(per_geo)
+    geo_rows = {g: per_geo[g] for g in geos}
     # The upload's countries become GEOs of the project, as its keywords become
     # the project's keywords. Which GEOs are SENT to the Proxy Checker is a
     # separate choice and is not touched: with "all" chosen a new GEO is sent
@@ -128,7 +170,7 @@ def upload_serp_csv(
         project.geos = saved_geos
     # The job describes everything it has ever been given, so the project's
     # keywords, locations and engines include the uploaded ones.
-    job.keywords = _union(job.keywords, sorted({r.keyword for r in parsed.rows}))
+    job.keywords = _union(job.keywords, sorted(keywords))
     job.engines = _union(job.engines, [engine])
     job.devices = _union(job.devices, [device])
     have = {(loc or {}).get("country_code") for loc in job.locations or []}
@@ -136,31 +178,17 @@ def upload_serp_csv(
         {"canonical_name": names.get(g, g), "name": names.get(g, g), "country_code": g.lower(), "target_type": "Country"}
         for g in geos if g.lower() not in have
     ]
-    job.top_n = max(job.top_n or 10, max(r.position for r in parsed.rows))
-
-    run = JobRun(job_id=job.id, status="done", triggered_by="manual", phase="scrape", provider=PROVIDER,
-                 started_at=when, finished_at=when,
-                 # The day above is the day the SERPs were read; this is now.
-                 uploaded_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                 queries_total=len(queries), queries_done=len(queries), queries_failed=0,
-                 # For the uploads log: the file and what became of it.
-                 upload={
-                     "file_name": (file.filename or "")[:255] or None,
-                     "engine": engine, "device": device,
-                     "rows": len(parsed.rows), "queries": len(queries),
-                     "geos": {g: sum(1 for r in parsed.rows if r.geo == g) for g in geos},
-                     "empty": parsed.empty, "unknown_geos": parsed.unknown_geos,
-                     "bad_total": len(parsed.bad), "geos_added": geos_added,
-                 })
-    db.add(run)
-    db.flush()
-    for r in parsed.rows:
-        db.add(Result(
-            run_id=run.id, keyword=r.keyword, engine=engine, device=device,
-            # Country-level: the export names a country and nothing finer.
-            location=names.get(r.geo, r.geo), country_code=r.geo.lower(), language=None, google_domain=None,
-            position=r.position, url=r.url, title=None, description=None, domain=r.domain, shown_host=None,
-            provider=PROVIDER))
+    job.top_n = max(job.top_n or 10, deepest)
+    run.queries_total = run.queries_done = len(queries)
+    # For the uploads log: the file and what became of it.
+    run.upload = {
+        "file_name": (file.filename or "")[:255] or None,
+        "engine": engine, "device": device,
+        "rows": rows_total, "queries": len(queries),
+        "geos": geo_rows,
+        "empty": report.empty, "unknown_geos": dict(report.unknown),
+        "bad_total": report.bad_total, "geos_added": geos_added,
+    }
     db.commit()
     # An upload is a run (the user: "the CSV upload will equal прогон"): the
     # Proxy Checker hears about it as it does about any other, after the
@@ -168,16 +196,16 @@ def upload_serp_csv(
     background.add_task(proxy_checker_after_run, run.id)
     return {
         "run_id": run.id, "job_id": job.id, "checked_at": when,
-        "rows": len(parsed.rows), "queries": len(queries),
-        "keywords": len({r.keyword for r in parsed.rows}),
-        "geos": {g: sum(1 for r in parsed.rows if r.geo == g) for g in geos},
+        "rows": rows_total, "queries": len(queries),
+        "keywords": len(keywords),
+        "geos": geo_rows,
         "engine": engine, "device": device,
         # Whether this project sends to the Proxy Checker after a run — set
         # so, or following the global switch while it is on.
         "proxy_checker_after": effective_mode(project.proxy_checker_mode, auto_after_run()) == "after_run",
         # Countries of this file that were not GEOs of the project and are now.
         "geos_added": geos_added,
-        **report,
+        **report_out,
     }
 
 

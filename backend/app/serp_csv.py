@@ -23,14 +23,19 @@ The example:
 
 Everything here is pure: text in, rows and a report out. The router does the
 decoding, the countries and the writing.
+
+The rows come one at a time (`rows`), so an upload is written as it is read
+(user, 2026-11-29: "Upload: read and write in batches"): a file at the 20 MB
+limit — about 250k rows — held as a list of rows, then as one ORM object a
+row, took the API to 1 GB.
 """
 from __future__ import annotations
 
 import csv
-import io
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from typing import NamedTuple
 from urllib.parse import urlparse
 
@@ -68,6 +73,25 @@ class Parsed(NamedTuple):
     unknown_geos: dict[str, int]
     #: (line number, why) for rows that could not be read at all.
     bad: list[tuple[int, str]]
+
+
+class Report:
+    """What reading a file found besides its rows, filled in as they are read."""
+
+    #: The unreadable rows kept with the reason: enough to see what is wrong
+    #: with a file; the rest are counted.
+    KEEP_BAD = 20
+
+    def __init__(self) -> None:
+        self.empty = 0
+        self.unknown: Counter[str] = Counter()
+        self.bad: list[tuple[int, str]] = []
+        self.bad_total = 0
+
+    def unreadable(self, line: int, why: str) -> None:
+        self.bad_total += 1
+        if len(self.bad) < self.KEEP_BAD:
+            self.bad.append((line, why))
 
 
 class MissingColumns(ValueError):
@@ -118,18 +142,33 @@ def target(value: str) -> tuple[str, str] | None:
     return (url, host) if "." in host else None
 
 
+def _lines(text: str) -> Iterator[str]:
+    """The text's lines one at a time, each with its end — rather than a list
+    of them, or a file-like copy of a 20 MB text (four bytes a character)."""
+    start, end = 0, len(text)
+    while start < end:
+        stop = text.find("\n", start)
+        stop = end if stop < 0 else stop + 1
+        yield text[start:stop]
+        start = stop
+
+
 def parse(text: str, countries: dict[str, str]) -> Parsed:
-    """Read the four columns out of an export. Raises MissingColumns when one
-    of them is not there; everything else is reported in the result."""
-    lines = text.lstrip("﻿").splitlines()
-    first = next((line for line in lines if line.strip()), "")
-    reader = csv.reader(io.StringIO(text.lstrip("﻿")), delimiter=delimiter(first))
+    """The whole file at once: its rows as a list, and the report."""
+    report = Report()
+    found = list(rows(text, countries, report))
+    return Parsed(found, report.empty, dict(report.unknown), report.bad)
+
+
+def rows(text: str, countries: dict[str, str], report: Report) -> Iterator[Row]:
+    """Read the four columns out of an export, a row at a time; what is left
+    out is told to `report` as it is met. Raises MissingColumns, before the
+    first row, when one of them is not there."""
+    text = text.lstrip("\ufeff")
+    first = next((line for line in _lines(text) if line.strip()), "")
+    reader = csv.reader(_lines(text), delimiter=delimiter(first))
     header: list[str] | None = None
     where: dict[str, int] = {}
-    rows: list[Row] = []
-    empty = 0
-    unknown: Counter[str] = Counter()
-    bad: list[tuple[int, str]] = []
     for cells in reader:
         if header is None:
             if not any(c.strip() for c in cells):
@@ -156,29 +195,28 @@ def parse(text: str, countries: dict[str, str]) -> Parsed:
         if found is None:
             # "–": the tool listed the position and had nothing for it.
             if fold(cell("url")) in EMPTY:
-                empty += 1
+                report.empty += 1
             else:
-                bad.append((line, f"not an address or a domain: {cell('url')[:60]!r}"))
+                report.unreadable(line, f"not an address or a domain: {cell('url')[:60]!r}")
             continue
         if not keyword:
-            bad.append((line, "no keyword"))
+            report.unreadable(line, "no keyword")
             continue
         try:
             position = int(float(cell("position").replace(",", ".")))
         except ValueError:
-            bad.append((line, f"position is not a number: {cell('position')[:20]!r}"))
+            report.unreadable(line, f"position is not a number: {cell('position')[:20]!r}")
             continue
         if position < 1:
-            bad.append((line, f"position is not a number from 1 up: {position}"))
+            report.unreadable(line, f"position is not a number from 1 up: {position}")
             continue
         code = countries.get(fold(geo_text))
         if code is None:
-            unknown[geo_text or "(empty)"] += 1
+            report.unknown[geo_text or "(empty)"] += 1
             continue
-        rows.append(Row(keyword, code, found[0], found[1], position))
+        yield Row(keyword, code, found[0], found[1], position)
     if header is None:
         raise MissingColumns([COLUMNS[f][0] for f in COLUMNS], [])
-    return Parsed(rows, empty, dict(unknown), bad)
 
 
 def with_geos(saved: list[str] | None, uploaded: list[str]) -> tuple[list[str] | None, list[str]]:
