@@ -75,7 +75,10 @@ an AMP Rotator has, for some of its domains, an AMP domain of the day — the
 host a visitor coming from the SERP actually lands on. So for each country,
 every domain found there is followed by ITS AMP domain (amp_of / add_amp): the
 rule for what goes stays "what the SERPs of that country showed", and the AMP
-domain rides with the domain that was shown.
+domain rides with the domain that was shown — where GOOGLE showed it. User,
+2026-11-29: "We do not use AMP for Yandex. Yandex does not support it": a
+visitor from Yandex lands on the site itself, so a domain only Yandex showed
+goes alone (blocks.AMP_ENGINE).
 
 And an AMP domain that a SERP of the country shows ITSELF is sent in its own
 right, whether or not its main domain is on that page (the user, asked whether
@@ -122,6 +125,7 @@ from sqlalchemy.orm import Session
 
 from ._redact import redact
 from .amp_rotator import amp_hosts
+from .blocks import AMP_ENGINE
 from .app_settings import _get, _get_int, _set, _set_int
 from .db import SessionLocal
 from .models import (
@@ -257,12 +261,13 @@ def connection_status() -> dict:
 # Pure: what to send
 # --------------------------------------------------------------------------
 
-def group_found(rows: list[tuple], domains: list[str], amp: dict[str, str] | None = None) -> dict[str, list[str]]:
+def group_found(rows: list[tuple], domains: list[str], amp: dict[str, str] | None = None,
+                engine: str | None = None) -> dict[str, list[str]]:
     """Country → what of the project's was found there: its domains, sorted,
     then the AMP domains found there themselves, sorted.
 
-    `rows` are (country_code, linked_host, shown_host, job_prefers_shown) for
-    captured results. A result counts as the host the positions tables count
+    `rows` are (country_code, linked_host, shown_host, job_prefers_shown[,
+    engine]) for captured results; with `engine`, only that engine's count. A result counts as the host the positions tables count
     it as, and matches a project domain exactly or as its www. spelling — a
     subdomain is a different target, which is why projects list them apart.
     `amp` (AMP host → project domain) are the AMP domains a rotator has named
@@ -272,7 +277,9 @@ def group_found(rows: list[tuple], domains: list[str], amp: dict[str, str] | Non
     whose_host = ours_index(domains, amp)
     sites: dict[str, set[str]] = {}
     amp_found: dict[str, set[str]] = {}
-    for country, linked, shown, prefers_shown in rows:
+    for country, linked, shown, prefers_shown, *found_in in rows:
+        if engine is not None and found_in[:1] != [engine]:
+            continue
         geo = (country or "").strip().upper()
         whose = whose_host.get(counted_host(linked, shown, bool(prefers_shown)).lower())
         if not geo or whose is None:
@@ -310,17 +317,24 @@ def keep_geos(by_geo: dict[str, list[str]], allowed: list[str]) -> dict[str, lis
     return {geo: domains for geo, domains in by_geo.items() if geo in set(allowed)}
 
 
-def add_amp(by_geo: dict[str, list[str]], amp: dict[str, list[str]]) -> dict[str, list[str]]:
+def add_amp(by_geo: dict[str, list[str]], amp: dict[str, list[str]],
+            carriers: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """Each country's domains, followed by the AMP domains of those domains.
 
     `amp` maps a domain to its AMP domain(s) of the day. Only the domains
     found in a country bring their AMP domains along, once each, after the
     found ones — so a request reads "what was shown, then where it leads".
+    `carriers`, by country, narrows that to the domains GOOGLE showed there
+    (Found.in_google): Yandex has no AMP. None = every domain given brings
+    its own (a check without a SERP).
     """
     out: dict[str, list[str]] = {}
     for geo, domains in by_geo.items():
         extra: list[str] = []
+        bring = set(domains) if carriers is None else set(carriers.get(geo, ()))
         for domain in domains:
+            if domain not in bring:
+                continue
             for host in amp.get(domain, []):
                 if host not in domains and host not in extra:
                     extra.append(host)
@@ -428,25 +442,41 @@ def send_geos(db: Session, project: Project) -> list[str]:
     return geos_to_send(project_geos(db, project), project.proxy_checker_geos)
 
 
+class Found(NamedTuple):
+    #: Country → the project's domains the SERPs showed there, then the AMP
+    #: domains they showed themselves (group_found).
+    by_geo: dict[str, list[str]]
+    #: The same from Google's SERPs only: the domains whose AMP domain of the
+    #: day rides along (add_amp's `carriers`). Yandex has no AMP.
+    in_google: dict[str, list[str]]
+
+
 def found_by_geo(db: Session, project: Project, *, run_id: int | None = None,
                  since: datetime | None = None) -> dict[str, list[str]]:
+    """found(…).by_geo."""
+    return found(db, project, run_id=run_id, since=since).by_geo
+
+
+def found(db: Session, project: Project, *, run_id: int | None = None,
+          since: datetime | None = None) -> Found:
     """The project's domains its checks captured, by country — in one run, or
     in every run of the project since `since` (naive UTC, as runs are stored) —
-    and, after them, the AMP domains those checks captured themselves.
+    and, after them, the AMP domains those checks captured themselves; and the
+    same from Google's SERPs alone.
 
     "Since" is when a run started or, for an uploaded one, when it was
     uploaded: an export of last week's SERPs uploaded an hour ago is an hour
     old to the Proxy Checker, which is asked whether those domains open NOW."""
     domains = [d for d in (project.domains or []) if d]
     if not domains:
-        return {}
+        return Found({}, {})
     amp = amp_hosts(db, project)
     hosts = list(ours_index(domains, amp))
     rows: list[tuple] = []
     for i in range(0, len(hosts), _HOSTS_PER_QUERY):
         part = hosts[i:i + _HOSTS_PER_QUERY]
         q = (
-            db.query(Result.country_code, Result.domain, Result.shown_host, Job.prefer_shown_host)
+            db.query(Result.country_code, Result.domain, Result.shown_host, Job.prefer_shown_host, Result.engine)
             .join(JobRun, JobRun.id == Result.run_id)
             .join(Job, Job.id == JobRun.job_id)
             .filter(Job.project_id == project.id,
@@ -457,7 +487,7 @@ def found_by_geo(db: Session, project: Project, *, run_id: int | None = None,
         if since is not None:
             q = q.filter(or_(JobRun.started_at >= since, JobRun.uploaded_at >= since))
         rows += [tuple(r) for r in q.distinct().all()]
-    return group_found(rows, domains, amp)
+    return Found(group_found(rows, domains, amp), group_found(rows, domains, amp, engine=AMP_ENGINE))
 
 
 def amp_of(db: Session, project_id: int) -> dict[str, list[str]]:
@@ -487,10 +517,10 @@ def to_send(db: Session, project: Project, *, run_id: int | None = None,
     """What a send carries, by country, in the countries given (default: the
     ones chosen for sending): the project's domains found in the SERPs, the
     AMP domains found there themselves, and the AMP domain of the day of each
-    found domain — once each."""
-    found = found_by_geo(db, project, run_id=run_id, since=since)
+    domain a Google SERP found — once each."""
+    f = found(db, project, run_id=run_id, since=since)
     allowed = send_geos(db, project) if geos is None else geos
-    return add_amp(keep_geos(found, allowed), amp_of(db, project.id))
+    return add_amp(keep_geos(f.by_geo, allowed), amp_of(db, project.id), carriers=f.in_google)
 
 
 def recent_window() -> datetime:

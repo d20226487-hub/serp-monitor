@@ -295,7 +295,8 @@ export type ProjectProxyChecker = {
   geos: string[] | null;
   /** Country → what a send would carry: the project's domains found in the
    *  SERPs in the last 24 h, the AMP domains found there themselves, and the
-   *  AMP domain of the day of each found domain. For every project GEO (the
+   *  AMP domain of the day of each domain a Google SERP found (Yandex has no
+   *  AMP). For every project GEO (the
    *  page narrows it to the chosen ones). */
   preview: Record<string, string[]>;
   /** Country → which of those are AMP domains. */

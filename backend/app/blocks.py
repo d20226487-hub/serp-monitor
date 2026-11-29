@@ -19,8 +19,9 @@ One row per (country, domain), joined from two sources:
 An AMP domain is a row too, in a table of its own, for either of two reasons
 (user, 2026-10-13: "Yes, send them and show in Blocks"): a SERP shows it
 ITSELF — then the row carries its own standing (`own_standing`) — or it is
-today's AMP domain of a project domain a SERP shows, and then it carries that
-domain's standing. Both are sent to the Proxy Checker; see proxy_checker.
+today's AMP domain of a project domain a GOOGLE SERP shows, and then it carries
+that domain's Google standing: Yandex has no AMP (AMP_ENGINE). Both are sent to
+the Proxy Checker; see proxy_checker.
 
 The period is the same choice everywhere on the project page — today,
 yesterday, this week … — and it is about WHEN THE PROXIES ANSWERED. Where a
@@ -54,6 +55,12 @@ NOT_PASS, UNCHECKED, PASS = "not_pass", "unchecked", "pass"
 #: not reachable is what the table is opened for — then the ones no proxy has
 #: reported on, then the ones every proxy passed.
 _ORDER = {NOT_PASS: 0, UNCHECKED: 1, PASS: 2}
+
+#: The one engine with AMP. User, 2026-11-29: "We do not use AMP for Yandex.
+#: Yandex does not support it." A visitor from a Yandex SERP lands on the site
+#: itself, so a site's AMP domain rides with it only where GOOGLE shows the
+#: site — and stands where the site stands in Google, never in Yandex.
+AMP_ENGINE = "google"
 
 #: Demo only. Named so that nobody takes them for the Proxy Checker's own.
 DEMO_PROXIES = ("Demo 1", "Demo 2", "Demo 3")
@@ -112,24 +119,38 @@ def in_serps(positions: dict, geos: list[str]) -> list[dict]:
     ]
 
 
+def amp_standing(row: dict | None) -> dict | None:
+    """A site's standing as its AMP domain inherits it: the site's place in
+    Google's SERPs only (AMP_ENGINE). None where Google does not show the
+    site — then it brings no AMP domain along."""
+    s = (row or {}).get("by_engine", {}).get(AMP_ENGINE)
+    if not s:
+        return None
+    return {**row, **s, "engines": [AMP_ENGINE], "best_engine": AMP_ENGINE, "by_engine": {AMP_ENGINE: s}}
+
+
 def amp_rows(rows: list[dict], amp: dict[str, list[str]]) -> list[dict]:
     """The AMP domains that ride with a project domain: one row per (country,
-    AMP domain) for every row whose domain has an AMP domain today.
+    AMP domain) for every row whose domain has an AMP domain today and is in
+    Google's SERPs of the country — Yandex has no AMP (AMP_ENGINE).
 
-    Such a row is there because its main domain is in the SERPs of the
-    country, so it carries the main domain's standing (keywords, best
-    position, last seen) and names that domain. `rows` are project domains;
-    an AMP domain a SERP shows itself has a row of its own (in_serps).
+    Such a row is there because its main domain is in those SERPs, so it
+    carries the main domain's Google standing (keywords, best position, last
+    seen) and names that domain. `rows` are project domains; an AMP domain a
+    SERP shows itself has a row of its own (in_serps).
     """
     out: list[dict] = []
     for r in rows:
+        g = amp_standing(r)
+        if g is None:
+            continue
         for host in amp.get(r["domain"], []):
             out.append({
-                "geo": r["geo"], "domain": host, "main_domain": r["domain"],
-                "keywords": r["keywords"], "engines": r["engines"],
-                "best_position": r["best_position"], "best_keyword": r["best_keyword"],
-                "best_engine": r["best_engine"], "last_seen": r["last_seen"],
-                "by_engine": r.get("by_engine") or {},
+                "geo": g["geo"], "domain": host, "main_domain": g["domain"],
+                "keywords": g["keywords"], "engines": g["engines"],
+                "best_position": g["best_position"], "best_keyword": g["best_keyword"],
+                "best_engine": g["best_engine"], "last_seen": g["last_seen"],
+                "by_engine": g["by_engine"],
             })
     return out
 
@@ -158,7 +179,8 @@ def period_rows(standing: list[dict], checks: list[dict],
     on its check) — with its standing empty.
 
     An AMP row says whose standing it carries: its own (`own_standing`), when
-    a SERP shows the AMP domain itself, or else its main domain's.
+    a SERP shows the AMP domain itself, or else its main domain's in Google
+    (amp_standing — Yandex has no AMP).
     """
     sites = [r for r in standing if not r.get("main_domain")]
     amp_found = {(r["geo"], r["domain"]): r for r in standing if r.get("main_domain")}
@@ -182,7 +204,7 @@ def period_rows(standing: list[dict], checks: list[dict],
     seen: set[tuple[str, str]] = set()
     for (geo, domain), c in amp_checks.items():
         own = amp_found.get((geo, domain))
-        site = own or by_key.get((geo, c["main_domain"])) or empty(geo, c["main_domain"])
+        site = own or amp_standing(by_key.get((geo, c["main_domain"]))) or empty(geo, c["main_domain"])
         amp.append(with_check(
             {**site, "domain": domain, "main_domain": c["main_domain"], "own_standing": own is not None}, c))
         seen.add((geo, domain))
@@ -211,7 +233,7 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
     `standing` says where a domain ranks in a country (in_serps rows by
     (country, domain)): a project domain, or an AMP domain a SERP shows
     itself. An AMP row takes its own when it has one (`own_standing`), else
-    its main domain's. A check of a domain with no standing on record is
+    its main domain's in Google (amp_standing). A check of a domain with no standing on record is
     still listed — it was sent because a SERP showed it — with that part
     empty.
     """
@@ -223,7 +245,7 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
             continue
         site = check.get("main_domain")
         own = standing.get((check["geo"], check["domain"]))
-        where = own or (standing.get((check["geo"], site)) if site else None) or {}
+        where = own or (amp_standing(standing.get((check["geo"], site))) if site else None) or {}
         row = {
             "geo": check["geo"], "domain": check["domain"],
             "keywords": where.get("keywords"), "engines": where.get("engines") or [],

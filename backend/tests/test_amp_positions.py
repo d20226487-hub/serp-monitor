@@ -106,13 +106,13 @@ def project(db, domains=(SITE,)):
     return p, job
 
 
-def run(db, job, when, results, country="kz"):
+def run(db, job, when, results, country="kz", engine="google"):
     """A finished run whose page held `results`: (keyword, position, host[, shown host])."""
     r = JobRun(job_id=job.id, status="done", started_at=when, provider="csv")
     db.add(r)
     db.flush()
     for keyword, position, host, *shown in results:
-        db.add(Result(run_id=r.id, keyword=keyword, engine="google", device="mobile", country_code=country,
+        db.add(Result(run_id=r.id, keyword=keyword, engine=engine, device="mobile", country_code=country,
                       language="ru", google_domain="google.kz", position=position, url=f"https://{host}/",
                       domain=host, shown_host=shown[0] if shown else None))
     db.commit()
@@ -330,6 +330,19 @@ class TestSendingToTheProxyChecker:
         run(db, job, TUE, [("query", 1, SITE)])
         # The other site is on no page, and neither is its AMP domain: not sent.
         assert pc.to_send(db, p) == {"KZ": [SITE, "amp-tue.example"]}
+
+    def test_no_amp_domain_rides_with_a_site_only_yandex_showed(self, db):
+        # User, 2026-11-29: "We do not use AMP for Yandex. Yandex does not support it."
+        p, job = project(db, domains=(SITE, OTHER))
+        p.geos = ["KZ", "KG"]
+        self.rotator(db, p, {SITE: "amp-tue.example", OTHER: "amp-two.example"})
+        run(db, job, TUE, [("query", 1, SITE)], country="kz", engine="yandex")
+        run(db, job, TUE, [("query", 2, OTHER)], country="kz", engine="google")
+        run(db, job, TUE, [("query", 3, OTHER)], country="kg", engine="yandex")
+        assert pc.to_send(db, p) == {"KG": [OTHER], "KZ": [SITE, OTHER, "amp-two.example"]}
+        # Google showing it too is enough.
+        run(db, job, TUE, [("query", 5, SITE)], country="kz", engine="google")
+        assert pc.to_send(db, p) == {"KG": [OTHER], "KZ": [SITE, OTHER, "amp-tue.example", "amp-two.example"]}
 
     def test_the_answer_is_kept_as_an_amp_domains_under_its_site(self, db, monkeypatch):
         monkeypatch.setattr(pc, "connection", lambda: {"url": "https://checker.example/api", "token": "t" * 20})

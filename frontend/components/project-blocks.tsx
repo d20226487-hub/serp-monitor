@@ -26,9 +26,10 @@ import { isDateInput, isText, oneOf, useSessionState } from "@/lib/session-state
  * and one for AMP"): the project's own domains, and AMP domains. An AMP
  * domain is a row for either of two reasons (user, 2026-10-13: "Yes, send
  * them and show in Blocks"): a SERP shows it itself — then the row has its own
- * standing and says so — or it is the AMP domain of the day of a domain in the
- * SERPs, the host a visitor actually lands on, and stands where that domain
- * stands, which the row also says.
+ * standing and says so — or it is the AMP domain of the day of a domain in
+ * Google's SERPs, the host a visitor actually lands on, and stands where that
+ * domain stands in Google, which the row also says. Yandex has no AMP (user,
+ * 2026-11-29), so a domain only Yandex shows brings no AMP domain.
  *
  * The period is the one the Overview card and the positions use — today,
  * yesterday, this week … (user, 2026-10-13: "give the same time selection

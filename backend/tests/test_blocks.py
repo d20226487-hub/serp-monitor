@@ -212,6 +212,57 @@ class TestAmp:
         assert amp_rows(in_serps(POSITIONS, ["KG"]), {}) == []
 
 
+#: A site Google shows at #9 and Yandex at #1, and one only Yandex shows.
+TWO_ENGINES = {"serps": [
+    serp("google", "kz", [row("q", MON, ("site.kz", 9))]),
+    serp("yandex", "kz", [row("q", TUE, ("site.kz", 1), ("yandex-only.kz", 2))]),
+]}
+TWO_AMP = {"site.kz": ["amp-site.example"], "yandex-only.kz": ["amp-yandex-only.example"]}
+
+
+class TestNoAmpInYandex:
+    """User, 2026-11-29: "We do not use AMP for Yandex. Yandex does not
+    support it." A visitor from a Yandex SERP lands on the site itself."""
+
+    STANDING = in_serps(TWO_ENGINES, ["KZ"])
+    BY_KEY = {(r["geo"], r["domain"]): r for r in STANDING}
+    DOWN = {"KZ - Provider A": "FAIL"}
+
+    def check(self, domain, main_domain=None):
+        return {"geo": "KZ", "domain": domain, "main_domain": main_domain, "statuses": self.DOWN, "checked_at": TUE}
+
+    def test_a_site_only_yandex_shows_brings_no_amp_domain(self):
+        assert [r["domain"] for r in amp_rows(self.STANDING, TWO_AMP)] == ["amp-site.example"]
+
+    def test_the_amp_domain_stands_where_its_site_stands_in_google_not_in_yandex(self):
+        (amp,) = amp_rows(self.STANDING, TWO_AMP)
+        assert (amp["best_position"], amp["engines"], amp["best_engine"], amp["last_seen"]) == (9, ["google"], "google", MON)
+        assert list(amp["by_engine"]) == ["google"]
+
+    def test_the_blocks_tab_rides_only_with_what_google_shows(self):
+        _main, amp = period_rows(self.STANDING, [], TWO_AMP)
+        assert [(r["domain"], r["best_position"]) for r in amp] == [("amp-site.example", 9)]
+
+    def test_a_checked_amp_domain_takes_its_sites_google_standing_or_none(self):
+        checks = [self.check("amp-site.example", "site.kz"), self.check("amp-yandex-only.example", "yandex-only.kz")]
+        for rows in (not_passing(checks, self.BY_KEY)[1], period_rows(self.STANDING, checks, {})[1]):
+            got = {r["domain"]: r for r in rows}
+            assert got["amp-site.example"]["best_position"] == 9
+            # Its site is only in Yandex: listed, as it was checked, with no standing.
+            assert (got["amp-yandex-only.example"]["best_position"], got["amp-yandex-only.example"]["engines"]) == (None, [])
+
+    def test_the_site_itself_keeps_both_engines(self):
+        main, _amp = not_passing([self.check("site.kz")], self.BY_KEY)
+        assert (main[0]["best_position"], main[0]["engines"]) == (1, ["google", "yandex"])
+
+    def test_sending_brings_only_the_amp_domains_of_what_google_showed(self):
+        found = {"KZ": ["site.kz", "yandex-only.kz"]}
+        assert add_amp(found, TWO_AMP, carriers={"KZ": ["site.kz"]}) == {
+            "KZ": ["site.kz", "yandex-only.kz", "amp-site.example"]}
+        # A country Google showed nothing in sends no AMP domain at all.
+        assert add_amp(found, TWO_AMP, carriers={}) == found
+
+
 class TestNotPassingInAPeriod:
     """The Overview's list for a chosen day or period (user, 2026-10-13: "let
     the user select the date to see the domains that do not pass in Blocks").

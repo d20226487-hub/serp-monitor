@@ -141,9 +141,11 @@ def _geos_state(db: Session, project: Project) -> dict:
 def _project_state(db: Session, project: Project) -> dict:
     project_geos = pc.project_geos(db, project)
     amp_parents = pc.amp_parents(db, project)
-    # What the SERPs of the last 24 hours showed, then what rides along.
-    found = pc.keep_geos(pc.found_by_geo(db, project, since=pc.recent_window()), project_geos)
-    preview = pc.add_amp(found, pc.amp_of(db, project.id))
+    # What the SERPs of the last 24 hours showed, then what rides along —
+    # with the domains Google showed only: Yandex has no AMP. As to_send.
+    recent = pc.found(db, project, since=pc.recent_window())
+    found = pc.keep_geos(recent.by_geo, project_geos)
+    preview = pc.add_amp(found, pc.amp_of(db, project.id), carriers=recent.in_google)
     auto = pc.auto_after_run()
     return {
         "mode": project.proxy_checker_mode or "off",
@@ -159,7 +161,7 @@ def _project_state(db: Session, project: Project) -> dict:
         "geos": pc.clean_geos(project.proxy_checker_geos) if project.proxy_checker_geos is not None else None,
         # What a send would carry: the project's domains its checks found in
         # the last 24 hours, the AMP domains found there themselves, and the
-        # AMP domain of the day of each found domain, by country, for EVERY
+        # AMP domain of the day of each domain Google found, by country, for EVERY
         # project GEO — the page narrows it to the chosen ones as they are
         # toggled, so the effect of a choice shows before saving.
         "preview": preview,
