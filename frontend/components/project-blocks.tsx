@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 import { api, BlockKind, BlockRow, ProjectBlocks, ProjectFailing } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle } from "@/components/ui";
@@ -455,17 +455,64 @@ function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; e
   );
 }
 
-/** One table per country (user, 2026-11-29: "split … to AMP-домены + GEO
- *  tables; for Основные домены: Search Engine + GEO tables"), each under the
- *  country's tag and how many rows it holds. */
+// The Overview list's three heading levels, a clear step apart so the list
+// can be skimmed (user, 2026-11-29: "Make the headings … larger and more
+// noticeable for skimming"): the kind of domain, the search engine, the
+// country. Each carries its row count as a badge, not as running text.
+
+function CountBadge({ n }: { n: number }) {
+  return (
+    <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-semibold tabular-nums text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+      {n}
+    </span>
+  );
+}
+
+/** Level 1: main domains / AMP domains. */
+function KindHeading({ children, n }: { children: ReactNode; n: number }) {
+  return (
+    <h3 className="flex items-center gap-2 border-b border-slate-200 pb-2 text-lg font-semibold tracking-tight text-slate-900 dark:border-slate-800 dark:text-slate-50">
+      {children}
+      <CountBadge n={n} />
+    </h3>
+  );
+}
+
+const ENGINE_TILE: Record<string, string> = {
+  google: "bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300",
+  yandex: "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300",
+};
+const NEUTRAL_TILE = "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400";
+
+/** Level 2: a search engine, or "in no SERP". */
+function EngineHeading({ engine, label, n, children }: {
+  engine?: string; label: ReactNode; n: number; children?: ReactNode;
+}) {
+  return (
+    <h4 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+      <span className={`grid h-6 w-6 place-items-center rounded-md ${engine ? ENGINE_TILE[engine] ?? NEUTRAL_TILE : NEUTRAL_TILE}`}>
+        <Icon name={engine ? "globe" : "dash"} className="h-3.5 w-3.5" />
+      </span>
+      {label}
+      <CountBadge n={n} />
+      {children}
+    </h4>
+  );
+}
+
+/** Level 3: one table per country (user, 2026-11-29: "split … to AMP-домены
+ *  + GEO tables; for Основные домены: Search Engine + GEO tables"), each under
+ *  the country's code and how many rows it holds. */
 function GeoTables({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engine?: string }) {
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       {byGeo(rows).map(([geo, list]) => (
-        <div key={geo} className="space-y-1">
-          <div className="flex items-center gap-1.5">
-            <span className={GEO_TAG}>{geo}</span>
-            <span className={`${HINT} tabular-nums`}>{list.length}</span>
+        <div key={geo} className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <span className="rounded-md bg-slate-200 px-2 py-0.5 font-mono text-sm font-bold text-slate-800 dark:bg-slate-700 dark:text-slate-100">
+              {geo}
+            </span>
+            <span className="text-sm tabular-nums text-slate-500 dark:text-slate-400">{list.length}</span>
           </div>
           <FailingTable rows={list} amp={amp} engine={engine} />
         </div>
@@ -591,30 +638,28 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
               {x.failingHelp}
               {data.unchecked > 0 && <> {x.failingUnchecked(data.unchecked)}</>} {link}
             </p>
-            <div className="space-y-1.5">
-              <div className="text-sm font-medium">{x.failingMain(main.length)}</div>
+            <div className="space-y-3">
+              <KindHeading n={main.length}>{x.failingMain}</KindHeading>
               {main.length > 0 ? (
-                <div className="space-y-4 border-l-2 border-slate-200 pl-3 dark:border-slate-800">
+                <div className="space-y-6 border-l-2 border-slate-200 pl-4 dark:border-slate-800">
                   {inBoth && <p className={HINT}>{x.failingBothEngines}</p>}
                   {split.groups.map(g => (
-                    <div key={g.engine} className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 dark:text-slate-200">
-                        <Icon name="globe" className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                        {g.engine === "yandex" ? t.variantLabel.yandex : g.engine === "google" ? t.variantLabel.google : g.engine}
-                        <span className="font-normal tabular-nums text-slate-500 dark:text-slate-400">{g.rows.length}</span>
-                      </div>
+                    <div key={g.engine} className="space-y-2.5">
+                      <EngineHeading
+                        engine={g.engine}
+                        label={g.engine === "yandex" ? t.variantLabel.yandex : g.engine === "google" ? t.variantLabel.google : g.engine}
+                        n={g.rows.length}
+                      />
                       {g.rows.length > 0
                         ? <GeoTables rows={g.rows} amp={false} engine={g.engine} />
                         : <p className={HINT}>{x.failingNoneInEngine}</p>}
                     </div>
                   ))}
                   {split.nowhere.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 dark:text-slate-200">
-                        <Icon name="dash" className="h-4 w-4 text-slate-400" />
-                        {x.failingNowhere(split.nowhere.length)}
+                    <div className="space-y-2.5">
+                      <EngineHeading label={x.failingNowhere} n={split.nowhere.length}>
                         <Tip text={x.failingNowhereHint} />
-                      </div>
+                      </EngineHeading>
                       <GeoTables rows={split.nowhere} amp={false} />
                     </div>
                   )}
@@ -622,12 +667,10 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
               ) : <p className={HINT}>{x.failingNoneOfKind}</p>}
             </div>
             {data.has_amp && (
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <Pill tone="info">AMP</Pill>{x.failingAmp(amp.length)}
-                </div>
+              <div className="space-y-3 pt-2">
+                <KindHeading n={amp.length}><Pill tone="info">AMP</Pill>{x.failingAmp}</KindHeading>
                 {amp.length > 0 ? (
-                  <div className="border-l-2 border-slate-200 pl-3 dark:border-slate-800">
+                  <div className="border-l-2 border-slate-200 pl-4 dark:border-slate-800">
                     <GeoTables rows={amp} amp />
                   </div>
                 ) : <p className={HINT}>{x.failingNoneOfKind}</p>}
