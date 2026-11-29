@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PositionHit } from "@/lib/api";
-import { resultPills } from "@/lib/position-pills";
+import { pagePills, resultPills } from "@/lib/position-pills";
 
 function hit(domain: string, slots: [number, string | null][], over: Partial<PositionHit> = {}): PositionHit {
   const positions = slots.map(([p]) => p).sort((a, b) => a - b);
@@ -35,5 +35,28 @@ describe("resultPills", () => {
     const h = hit("a.example", [[1, "https://a.example/"], [4, "https://a.example/y"]]);
     delete h.slots;
     expect(resultPills([h]).map(p => [p.position, p.url])).toEqual([[1, "https://a.example/"], [4, null]]);
+  });
+});
+
+describe("pagePills", () => {
+  const ours = (domain: string, position: number) =>
+    ({ domain, position, positions: [position], url: null, slots: [[position, `https://${domain}/p${position}`]] }) as never;
+  const rival = (domain: string, position: number) => ({ domain, position, url: `https://${domain}/` });
+
+  it("is the whole page in its own order, ours and competitors together", () => {
+    const { shown, folded } = pagePills([ours("site.example", 3)], [rival("a.example", 1), rival("b.example", 2)]);
+    expect(shown.map(p => [p.kind, p.position])).toEqual([["rival", 1], ["rival", 2], ["ours", 3]]);
+    expect(folded).toEqual([]);
+  });
+
+  it("folds competitors below the first page, never ours", () => {
+    const others = Array.from({ length: 30 }, (_, i) => rival(`r${i + 1}.example`, i + 1)).filter(r => r.position !== 24);
+    const { shown, folded } = pagePills([ours("site.example", 24)], others);
+    expect(shown.map(p => p.position)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 24]);
+    expect(folded.map(p => p.position)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30]);
+  });
+
+  it("with no competitors given, is just ours", () => {
+    expect(pagePills([ours("site.example", 2)]).shown.map(p => p.kind)).toEqual(["ours"]);
   });
 });

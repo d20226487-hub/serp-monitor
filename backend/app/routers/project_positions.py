@@ -432,6 +432,33 @@ def _empty(win: _Window) -> dict:
 # --------------------------------------------------------------------------
 
 @router.get("/{project_id}/positions")
+def project_positions_page(
+    project_id: int,
+    start: str | None = Query(None, description="ISO-8601, inclusive"),
+    end: str | None = Query(None, description="ISO-8601, exclusive"),
+    db: Session = Depends(get_db),
+):
+    """The latest view as the page shows it: project_positions, and on every
+    row the rest of its page — the results that are not the project's
+    (`others`: {position, domain, url}, in page order).
+
+    User, 2026-11-29: "display all the results as they are, not only the
+    project domains". Read here and not in project_positions, which the
+    Overview's lists and the CSV are built on and which need only ours.
+    """
+    data = project_positions(project_id, start, end, db)
+    pages = _whole_pages(db, project_id, data)
+    for serp in data["serps"]:
+        serp_key = tuple(serp[c] for c in SERP_COLUMNS)
+        for row in serp["rows"]:
+            row["others"] = [
+                {"position": r.position, "domain": r.host, "url": r.url}
+                for r in pages.get((row["run_id"], row["keyword"], serp_key), [])
+                if not r.ours and r.host
+            ]
+    return data
+
+
 def project_positions(
     project_id: int,
     start: str | None = Query(None, description="ISO-8601, inclusive"),
@@ -522,6 +549,45 @@ def project_positions(
     }
 
 
+def _whole_pages(db: Session, project_id: int, data: dict) -> dict[tuple, list[PageResult]]:
+    """Every result the runs behind the latest tables stored, page by page:
+    (run_id, keyword, serp_key) → PageResult, in page order. Each result is
+    counted as the positions tables count it (its job's displayed-host
+    choice) and marked ours by the same rule — the project's domains and the
+    AMP domains named for them — so the CSV, the page and the tables agree."""
+    whose_host = ours_index(data["project"]["domains"], amp_hosts(db, db.get(Project, project_id)))
+    rows = [row for serp in data["serps"] for row in serp["rows"]]
+    job_of_run = {row["run_id"]: row["job_id"] for row in rows}
+    prefers_shown = dict(
+        db.query(Job.id, Job.prefer_shown_host).filter(Job.id.in_(set(job_of_run.values()) or [-1])).all()
+    )
+    out: dict[tuple, list[PageResult]] = {}
+    if not job_of_run:
+        return out
+    found = (
+        db.query(
+            Result.run_id, Result.keyword, *[getattr(Result, c) for c in SERP_COLUMNS],
+            Result.position, Result.domain, Result.shown_host, Result.url, Result.title,
+        )
+        .filter(Result.run_id.in_(list(job_of_run)))
+        .order_by(Result.position)
+        .all()
+    )
+    n = len(SERP_COLUMNS)
+    for r in found:
+        run_id, keyword, serp_key = r[0], r[1], tuple(r[2:2 + n])
+        position, linked, displayed, url, title = r[2 + n:]
+        host = counted_host(linked, displayed, bool(prefers_shown.get(job_of_run[run_id])))
+        whose = whose_host.get(host.lower())
+        if whose is None:
+            result = PageResult(position, host, False, url, title)
+        else:
+            result = PageResult(position, whose.amp_host or whose.domain, True, url, title,
+                                whose.domain if whose.amp_host else None)
+        out.setdefault((run_id, keyword, serp_key), []).append(result)
+    return out
+
+
 @router.get("/{project_id}/positions/export.csv")
 def export_positions_csv(
     project_id: int,
@@ -540,31 +606,8 @@ def export_positions_csv(
     can never disagree about which reading is "now".
     """
     data = project_positions(project_id, start, end, db)
-    # The same rule the table was built by: the project's domains and the AMP
-    # domains named for them.
-    whose_host = ours_index(data["project"]["domains"], amp_hosts(db, db.get(Project, project_id)))
     table_rows = [(serp, row) for serp in data["serps"] for row in serp["rows"]]
-    run_ids = {row["run_id"] for _serp, row in table_rows}
-    job_ids = {row["job_id"] for _serp, row in table_rows}
-    prefers_shown = dict(
-        db.query(Job.id, Job.prefer_shown_host).filter(Job.id.in_(job_ids or [-1])).all()
-    )
-
-    # Every result those runs stored, grouped into the page it came from.
-    on_page: dict[tuple, list[tuple]] = {}
-    if run_ids:
-        found = (
-            db.query(
-                Result.run_id, Result.keyword, *[getattr(Result, c) for c in SERP_COLUMNS],
-                Result.position, Result.domain, Result.shown_host, Result.url, Result.title,
-            )
-            .filter(Result.run_id.in_(list(run_ids)))
-            .order_by(Result.position)
-            .all()
-        )
-        n = len(SERP_COLUMNS)
-        for r in found:
-            on_page.setdefault((r[0], r[1], tuple(r[2:2 + n])), []).append(tuple(r[2 + n:]))
+    on_page = _whole_pages(db, project_id, data)
 
     # Yandex rows from the API providers store no domain, but they were asked
     # on exactly the domain engine_domains names for their country. Our own
@@ -580,16 +623,7 @@ def export_positions_csv(
     pages = []
     for serp, row in table_rows:
         serp_key = tuple(serp[c] for c in SERP_COLUMNS)
-        prefer = bool(prefers_shown.get(row["job_id"]))
-        results = []
-        for position, linked, displayed, url, title in on_page.get((row["run_id"], row["keyword"], serp_key), []):
-            host = counted_host(linked, displayed, prefer)
-            whose = whose_host.get(host.lower())
-            if whose is None:
-                results.append(PageResult(position, host, False, url, title))
-            else:
-                results.append(PageResult(position, whose.amp_host or whose.domain, True, url, title,
-                                          whose.domain if whose.amp_host else None))
+        results = on_page.get((row["run_id"], row["keyword"], serp_key), [])
         pages.append(Page(
             **{c: serp[c] for c in SERP_COLUMNS if c != "google_domain"},
             google_domain=engine_domain(serp, row["run_id"]), keyword=row["keyword"], checked_at=row["checked_at"],

@@ -189,6 +189,36 @@ def rows_of(data):
     return {r["keyword"]: r for serp in data["serps"] for r in serp["rows"]}
 
 
+class TestTheWholePage:
+    """User, 2026-11-29: "display all the results as they are, not only the
+    project domains". The page's route carries the rest of each row's page."""
+
+    def test_the_results_that_are_not_ours_in_page_order(self, db):
+        p, job = project(db)
+        remember(db, [(p.id, SITE, "amp-a.example", MON, MON)])
+        run(db, job, MON, [("query", 1, "amp-a.example"), ("query", 2, "stranger.example"),
+                           ("query", 3, SITE), ("query", 4, "www.other.example")])
+        row = rows_of(pp.project_positions_page(p.id, None, None, db))["query"]
+        assert row["others"] == [
+            {"position": 2, "domain": "stranger.example", "url": "https://stranger.example/"},
+            {"position": 4, "domain": "www.other.example", "url": "https://www.other.example/"},
+        ]
+        # Ours — the site and its AMP domain — stay in `hits`, not in `others`.
+        assert [h["position"] for h in row["hits"]] == [1, 3]
+
+    def test_only_the_rows_own_run(self, db):
+        p, job = project(db)
+        run(db, job, MON, [("query", 1, "old-rival.example"), ("query", 2, SITE)])
+        run(db, job, TUE, [("query", 1, SITE), ("query", 2, "new-rival.example")])
+        row = rows_of(pp.project_positions_page(p.id, None, None, db))["query"]
+        assert [o["domain"] for o in row["others"]] == ["new-rival.example"]
+
+    def test_what_the_overview_builds_on_carries_no_competitors(self, db):
+        p, job = project(db)
+        run(db, job, MON, [("query", 1, "stranger.example"), ("query", 2, SITE)])
+        assert "others" not in rows_of(pp.project_positions(p.id, None, None, db))["query"]
+
+
 class TestTheLatestPositions:
     def test_a_result_on_an_amp_host_is_ours_and_names_its_site(self, db):
         p, job = project(db)

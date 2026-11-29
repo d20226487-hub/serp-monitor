@@ -2,11 +2,11 @@
 import { ReactNode, useState } from "react";
 import { AmpPeriod, ampOlderThanCheck, ampPeriodText } from "@/lib/amp-period";
 import {
-  AverageHit, AverageRow, AverageSerpGroup, ProjectAverages, ProjectPositions, SerpGroup,
+  AverageHit, AverageRow, AverageSerpGroup, PositionRow, ProjectAverages, ProjectPositions, SerpGroup,
   SerpIdentity,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import { resultPills } from "@/lib/position-pills";
+import { pagePills } from "@/lib/position-pills";
 import { variantLabel } from "@/lib/browser-urls";
 import { Empty as KitEmpty, Meter, positionTone, serverTime, Tone, TONE_PILL } from "@/components/ui";
 import { Icon } from "@/components/icons";
@@ -256,6 +256,101 @@ function hostsWithDays(
   });
 }
 
+/** A competitor's pill: brown, with 💩 (user, 2026-11-29: "for competitors
+ *  (the domains that are not inside the project domains) add brownish color
+ *  with this emoji 💩"). */
+const RIVAL_PILL =
+  "bg-[#f1e6da] text-[#6b4423] ring-1 ring-inset ring-[#dcc7ae] dark:bg-[#36261a] dark:text-[#dcb994] dark:ring-[#5a4129]";
+
+/** One row's page, every result in page order (user, 2026-11-29: "display all
+ *  the results as they are, not only the project domains"): ours as they
+ *  were, competitors in brown. Competitors below the first page fold behind a
+ *  button — ours never do. See lib/position-pills. */
+function PageCell({ r, showRaw }: { r: PositionRow; showRaw: boolean }) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const { all, shown, folded } = pagePills(r.hits, r.others);
+  const pills = open ? all : shown;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {r.hits.length === 0 && (
+        <span className="mr-1 text-xs text-slate-400 dark:text-slate-500">{t.positions.notRanking}</span>
+      )}
+      {/* A span rather than one big link: the markers inside are their own
+          explanations, and a button cannot sit inside an anchor. A domain at
+          #1 and #2 is two pills, each linking to — and on hover naming — the
+          page that ranks there. */}
+      {pills.map(p => p.kind === "rival" ? (
+        <a
+          key={`rival-${p.position}`}
+          href={p.url ?? undefined}
+          target="_blank"
+          rel="noreferrer"
+          title={p.url ?? undefined}
+          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs transition hover:underline ${RIVAL_PILL}`}
+        >
+          <span className="font-semibold tabular-nums">{p.position}</span>
+          <span aria-hidden>💩</span>
+          <span className="font-mono">{p.domain}</span>
+        </a>
+      ) : (
+        <span
+          key={`${p.hit.domain}-${p.position}`}
+          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${TONE_PILL[positionTone(p.position)]}`}
+        >
+          <a
+            href={p.url ?? undefined}
+            target="_blank"
+            rel="noreferrer"
+            title={p.url ?? undefined}
+            className="inline-flex items-center gap-1.5 transition hover:underline"
+          >
+            <span className="font-semibold tabular-nums">{p.position}</span>
+            <span className="font-mono">{p.hit.domain}</span>
+          </a>
+          {/* An AMP domain is not on the project's list, so every pill of one
+              has to say whose it is. */}
+          {p.hit.amp_of && (
+            <AmpTag host={p.hit.domain} site={p.hit.amp_of} period={p.hit.amp_period} checkedAt={r.checked_at} />
+          )}
+          {/* Marked even when the raw host is hidden: a reader must be able to
+              see that a substitution happened without having to go looking for
+              it. On the result it was measured from, not on every pill. */}
+          {p.best && p.hit.substituted && (
+            <Tip
+              text={t.positions.substitutedHint(p.hit.shown_host ?? "", p.hit.linked_host ?? "")}
+              label={t.positions.substituted}
+              className="text-amber-700 dark:text-amber-400"
+            >
+              ⇄
+            </Tip>
+          )}
+          {/* Asked to resolve, nothing to resolve with. Shown so a fallback to
+              the raw link never passes for a resolved one. */}
+          {p.best && p.hit.unresolved && (
+            <Tip text={t.positions.unresolvedHint} label={t.positions.unresolvedHint} className="text-slate-600 dark:text-slate-400">
+              ?
+            </Tip>
+          )}
+          {p.best && p.hit.substituted && showRaw && (
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">→ {p.hit.linked_host}</span>
+          )}
+        </span>
+      ))}
+      {folded.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+          className="rounded-full border border-dashed border-[#c9ad8c] px-2 py-0.5 text-xs text-[#6b4423] transition hover:bg-[#f1e6da] dark:border-[#6b4e33] dark:text-[#dcb994] dark:hover:bg-[#36261a]"
+        >
+          {open ? t.positions.rivalsFold : t.positions.rivalsMore(folded.length)}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
   const { t } = useT();
   return (
@@ -263,7 +358,7 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
       <thead>
         <tr className={THEAD}>
           <th className={`w-64 ${TH}`}>{t.positions.colKeyword}</th>
-          <th className={TH}>{t.positions.colOurPositions}</th>
+          <th className={TH}>{t.positions.colPage}</th>
           <th className={`whitespace-nowrap text-right ${TH}`}>
             <span className="inline-flex items-center gap-1">
               {t.positions.colShare}
@@ -285,70 +380,7 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                 character when a space would do. */}
             <td className="break-words px-3 py-2.5 text-sm font-medium">{r.keyword}</td>
             <td className="px-3 py-2">
-              {r.hits.length === 0 ? (
-                <span className="text-xs text-slate-400 dark:text-slate-500">
-                  {t.positions.notRanking}
-                </span>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {/* A span rather than one big link: the markers inside are
-                      their own explanations now, and a button cannot sit
-                      inside an anchor. */}
-                  {/* One pill per result, in the page's own order: a domain at
-                      #1 and #2 is two pills, each linking to — and on hover
-                      naming — the page that ranks there. */}
-                  {resultPills(r.hits).map(({ hit: h, position, url, best }) => (
-                    <span
-                      key={`${h.domain}-${position}`}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${TONE_PILL[positionTone(position)]}`}
-                    >
-                      <a
-                        href={url ?? undefined}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={url ?? undefined}
-                        className="inline-flex items-center gap-1.5 transition hover:underline"
-                      >
-                        <span className="font-semibold tabular-nums">{position}</span>
-                        <span className="font-mono">{h.domain}</span>
-                      </a>
-                      {/* An AMP domain is not on the project's list, so every
-                          pill of one has to say whose it is. */}
-                      {h.amp_of && <AmpTag host={h.domain} site={h.amp_of} period={h.amp_period} checkedAt={r.checked_at} />}
-                      {/* Marked even when the raw host is hidden: a reader
-                          must be able to see that a substitution happened
-                          without having to go looking for it. On the result
-                          it was measured from, not on every pill. */}
-                      {best && h.substituted && (
-                        <Tip
-                          text={t.positions.substitutedHint(h.shown_host ?? "", h.linked_host ?? "")}
-                          label={t.positions.substituted}
-                          className="text-amber-700 dark:text-amber-400"
-                        >
-                          ⇄
-                        </Tip>
-                      )}
-                      {/* Asked to resolve, nothing to resolve with. Shown so a
-                          fallback to the raw link never passes for a resolved
-                          one. */}
-                      {best && h.unresolved && (
-                        <Tip
-                          text={t.positions.unresolvedHint}
-                          label={t.positions.unresolvedHint}
-                          className="text-slate-600 dark:text-slate-400"
-                        >
-                          ?
-                        </Tip>
-                      )}
-                      {best && h.substituted && showRaw && (
-                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                          → {h.linked_host}
-                        </span>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              )}
+              <PageCell r={r} showRaw={showRaw} />
             </td>
             {/* Monopolisation: how much of this page the project holds. Every
                 slot counts, weighted by position, so #2 + #5 + #6 is not the

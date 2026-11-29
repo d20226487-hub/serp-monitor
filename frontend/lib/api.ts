@@ -215,6 +215,9 @@ export type BlockRow = {
 /** The Overview: what did not pass in a chosen period — each domain by its
  *  newest check inside that period. The period is about when the proxies
  *  answered, not when the SERP was read. */
+/** A result on a positions row that is not the project's — a competitor. */
+export type PageRival = { position: number; domain: string; url: string | null };
+
 export type ProjectFailing = {
   /** How many of the project's domains, and how many of today's AMP domains,
    *  some proxy reported on inside the period. Earlier AMP domains are left
@@ -431,6 +434,9 @@ export type PositionRow = {
   /** What ranked, best position first. Empty = nothing of ours was in the
    *  positions that run captured. */
   hits: PositionHit[];
+  /** The rest of the page: every result that is not the project's, in page
+   *  order (the latest view only). */
+  others?: PageRival[];
 };
 
 /** One results page.

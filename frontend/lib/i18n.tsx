@@ -579,7 +579,9 @@ melbet	kz	34	20,000	0.45`,
     fromRuns: (runs: number, rows: number, serps: number) =>
       `${rows} measurement(s) across ${serps} SERP(s), from ${runs} run(s) in this range`,
     colKeyword: "Keyword",
-    colOurPositions: "Our positions",
+    colPage: "SERP",
+    rivalsMore: (n: number) => `+${n} more 💩`,
+    rivalsFold: "fold",
     colShare: "Monopolisation",
     colChecked: "Checked",
     shareWhat:
@@ -2203,7 +2205,9 @@ melbet	kz	34	20 000	0,45`,
     fromRuns: (runs: number, rows: number, serps: number) =>
       `замеров: ${rows} по выдачам: ${serps}, прогонов за период: ${runs}`,
     colKeyword: "Запрос",
-    colOurPositions: "Наши позиции",
+    colPage: "Выдача",
+    rivalsMore: (n: number) => `ещё ${n} 💩`,
+    rivalsFold: "свернуть",
     colShare: "Монополизация",
     colChecked: "Проверено",
     shareWhat:

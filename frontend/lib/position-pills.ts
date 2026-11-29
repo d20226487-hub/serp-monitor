@@ -1,4 +1,4 @@
-// The "Our positions" column as separate pills: one per result the project
+// The positions column ("SERP" / «Выдача») as separate pills: one per result the project
 // holds on a page, in the order the page shows them.
 //
 // A domain with two results at #1 and #2 is two pills, "1 site" and "2 site",
@@ -7,7 +7,7 @@
 // actual page ranking"). Monopolisation already counts every slot; the column
 // now shows every slot too.
 
-import { PositionHit } from "@/lib/api";
+import { PageRival, PositionHit } from "@/lib/api";
 
 export type ResultPill = {
   hit: PositionHit;
@@ -34,4 +34,30 @@ export function resultPills(hits: PositionHit[]): ResultPill[] {
     }
   }
   return out.sort((a, b) => a.position - b.position || a.hit.domain.localeCompare(b.hit.domain));
+}
+
+// The whole page (user, 2026-11-29: "display all the results as they are, not
+// only the project domains. And for competitors … add brownish color with
+// this emoji 💩"): our pills and the competitors' in one row, in page order.
+
+export type PagePill =
+  | ({ kind: "ours" } & ResultPill)
+  | { kind: "rival"; position: number; domain: string; url: string | null };
+
+/** The first page: competitors down to here are always shown. */
+export const FIRST_PAGE = 10;
+
+/** Every result of a row in page order, and the competitors below the first
+ *  page folded away — on a 100-deep page a row of a hundred pills would bury
+ *  the table. Ours are never folded, however deep: they are what the table
+ *  is for. */
+export function pagePills(hits: PositionHit[], others: PageRival[] = []): {
+  all: PagePill[]; shown: PagePill[]; folded: PagePill[];
+} {
+  const all: PagePill[] = [
+    ...resultPills(hits).map(p => ({ kind: "ours" as const, ...p })),
+    ...others.map(o => ({ kind: "rival" as const, ...o })),
+  ].sort((a, b) => a.position - b.position || (a.kind === "ours" ? -1 : 1));
+  const deep = (p: PagePill) => p.kind === "rival" && p.position > FIRST_PAGE;
+  return { all, shown: all.filter(p => !deep(p)), folded: all.filter(deep) };
 }
