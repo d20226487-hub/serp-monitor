@@ -491,24 +491,14 @@ def project_blocks_failing(
     db: Session = Depends(get_db),
 ):
     """The Overview's list: what some proxy did not pass in a period — the
-    project's own domains, and the AMP domains sent with them, each by its
-    newest answer INSIDE the period. See blocks.not_passing."""
+    project's own domains, and today's AMP domains, each by its newest answer
+    INSIDE the period. See blocks.overview_list."""
     project = _project(db, project_id)
     standing, checks, _reaches_today = _period(db, project, start, end)
     by_key = {(r["geo"], r["domain"]): r for r in standing}
-    main, amp = blocks.not_passing(checks, by_key)
-    _with_amp_dates(db, project, amp)
-    checked = {(c["geo"], c["domain"]) for c in checks}
-    checked_main = {(c["geo"], c["domain"]) for c in checks if not c["main_domain"]}
-    return {
-        # How many of the project's domains some proxy reported on inside the
-        # period, and how many AMP domains.
-        "checked": len(checked_main),
-        "amp_checked": sum(1 for c in checks if c["main_domain"]),
-        # In the SERPs around then — a project domain or an AMP domain — and
-        # not reported on inside the period.
-        "unchecked": sum(1 for key in by_key if key not in checked),
-        "has_amp": any(c["main_domain"] for c in checks) or bool(pc.amp_of(db, project.id)),
-        "rows": main,
-        "amp_rows": amp,
-    }
+    # Today's AMP domains only: the ones the rotators named last.
+    current = {host for hosts in pc.amp_of(db, project.id).values() for host in hosts}
+    out = blocks.overview_list(checks, by_key, current)
+    _with_amp_dates(db, project, out["amp_rows"])
+    # The AMP part is shown while the project has AMP domains today.
+    return {**out, "has_amp": bool(current)}

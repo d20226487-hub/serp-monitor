@@ -6,7 +6,7 @@ from datetime import datetime
 
 from app.blocks import (
     DEMO_NOT_PASS, NOT_PASS, PASS, UNCHECKED, amp_rows, counts, demo_statuses, in_serps, kind_of,
-    not_passing, ordered, period_rows, proxies_by_geo,
+    not_passing, ordered, overview_list, period_rows, proxies_by_geo,
 )
 from app.proxy_checker import add_amp, read_answer
 
@@ -446,3 +446,30 @@ class TestAmpDomainsInTheSerpsThemselves:
         got = {r["domain"]: r for r in amp}
         assert (got["amp-shown.example"]["own_standing"], got["amp-shown.example"]["best_position"]) == (True, 2)
         assert (got["amp-old.example"]["own_standing"], got["amp-old.example"]["best_position"]) == (False, 5)
+
+
+class TestOverviewListHasTodaysAmpDomainsOnly:
+    """User, 2026-11-29: "in Обзор … show only the today's AMPs"."""
+
+    STANDING = {(r["geo"], r["domain"]): r for r in in_serps(AMP_POSITIONS, ["KG"])}
+    DOWN = {"KG - Provider A": "FAIL"}
+
+    def check(self, domain, main_domain=None):
+        return {"geo": "KG", "domain": domain, "main_domain": main_domain, "statuses": self.DOWN, "checked_at": TUE}
+
+    def test_an_earlier_amp_domain_is_left_out_of_the_rows_and_the_counts(self):
+        checks = [self.check("zazino.kg"), self.check("amp-today.example", "zazino.kg"),
+                  self.check("amp-yesterday.example", "zazino.kg")]
+        got = overview_list(checks, self.STANDING, {"amp-today.example"})
+        assert [r["domain"] for r in got["rows"]] == ["zazino.kg"]
+        assert [r["domain"] for r in got["amp_rows"]] == ["amp-today.example"]
+        assert (got["checked"], got["amp_checked"]) == (1, 1)
+
+    def test_unchecked_counts_todays_amp_domains_in_the_serps_and_no_earlier_one(self):
+        # The SERPs show zazino.kg, amp-shown.example and amp-alone.example; none checked.
+        assert overview_list([], self.STANDING, set())["unchecked"] == 1
+        assert overview_list([], self.STANDING, {"amp-shown.example"})["unchecked"] == 2
+
+    def test_no_amp_domains_today_no_amp_rows(self):
+        got = overview_list([self.check("amp-shown.example", "zazino.kg")], self.STANDING, set())
+        assert got["amp_rows"] == [] and got["amp_checked"] == 0

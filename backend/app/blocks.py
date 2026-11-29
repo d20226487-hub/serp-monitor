@@ -262,6 +262,33 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
     return ordered(main), ordered(amp)
 
 
+def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
+                  current_amp: set[str]) -> dict:
+    """The Overview's list for a period: not_passing, and the counts the card
+    words its state with.
+
+    Only today's AMP domains (user, 2026-11-29: "in Обзор … show only the
+    today's AMPs"): `current_amp` are the AMP domains the project's rotators
+    named in their latest answers. An earlier AMP domain — checked in the
+    period, or shown by a SERP itself — is left out of the rows AND the
+    counts here; the Blocks tab still lists it.
+    """
+    main, amp = not_passing(checks, standing)
+    checked = {(c["geo"], c["domain"]) for c in checks}
+    return {
+        # How many of the project's domains some proxy reported on inside the
+        # period, and how many of today's AMP domains.
+        "checked": len({(c["geo"], c["domain"]) for c in checks if not c.get("main_domain")}),
+        "amp_checked": sum(1 for c in checks if c.get("main_domain") and c["domain"] in current_amp),
+        # In the SERPs around then — a project domain, or today's AMP domain
+        # shown itself — and not reported on inside the period.
+        "unchecked": sum(1 for key, r in standing.items()
+                         if key not in checked and (not r.get("main_domain") or key[1] in current_amp)),
+        "rows": main,
+        "amp_rows": [r for r in amp if r["domain"] in current_amp],
+    }
+
+
 def passed(status: str) -> bool:
     return status.strip().upper() == PASS_WORD
 

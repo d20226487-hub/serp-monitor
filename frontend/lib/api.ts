@@ -216,8 +216,9 @@ export type BlockRow = {
  *  newest check inside that period. The period is about when the proxies
  *  answered, not when the SERP was read. */
 export type ProjectFailing = {
-  /** How many of the project's domains, and how many AMP domains, some proxy
-   *  reported on inside the period. */
+  /** How many of the project's domains, and how many of today's AMP domains,
+   *  some proxy reported on inside the period. Earlier AMP domains are left
+   *  out of this list and its counts (they are on the Blocks tab). */
   checked: number;
   amp_checked: number;
   /** In the SERPs around then, and not reported on inside the period. */

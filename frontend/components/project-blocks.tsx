@@ -531,6 +531,9 @@ function GeoTables({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engi
  * tables ("let the user select the date to see the domains that do not pass").
  * Each domain is judged by its newest check INSIDE the period, as each query
  * there is shown by its newest run. Real data only: there is no demo here.
+ *
+ * AMP domains: today's only (user, 2026-11-29: "show only the today's AMPs")
+ * — the ones the rotators named last; the Blocks tab keeps the earlier ones.
  */
 export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }: {
   projectId: number;
@@ -669,6 +672,7 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
             {data.has_amp && (
               <div className="space-y-3 pt-2">
                 <KindHeading n={amp.length}><Pill tone="info">AMP</Pill>{x.failingAmp}</KindHeading>
+                <p className={HINT}>{x.failingAmpToday}</p>
                 {amp.length > 0 ? (
                   <div className="border-l-2 border-slate-200 pl-4 dark:border-slate-800">
                     <GeoTables rows={amp} amp />
