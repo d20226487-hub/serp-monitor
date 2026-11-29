@@ -6,7 +6,7 @@ import { Button, Callout, Card, Empty, Pill, SectionTitle } from "@/components/u
 import { Icon } from "@/components/icons";
 import { Tip } from "@/components/tip";
 import { ampPeriodText } from "@/lib/amp-period";
-import { byEngine, elsewhere } from "@/lib/engine-groups";
+import { byEngine, byGeo, elsewhere } from "@/lib/engine-groups";
 import { RANGE_PRESETS, RangePreset, customRange, rangeFor, toInputValue, toQuery } from "@/lib/date-range";
 import { isDateInput, isText, oneOf, useSessionState } from "@/lib/session-state";
 
@@ -422,17 +422,16 @@ function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; e
   const x = t.tools.blocks;
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-      {/* Fixed widths, so the per-engine tables stacked on the Overview line
-          up column for column and read as one list. */}
-      <table className="w-full min-w-[640px] table-fixed text-sm">
+      {/* Fixed widths, so the per-engine and per-country tables stacked on
+          the Overview line up column for column and read as one list. No
+          GEO column: each table is one country's, named above it. */}
+      <table className="w-full min-w-[600px] table-fixed text-sm">
         <colgroup>
-          <col className="w-[28%]" /><col className="w-[8%]" /><col className="w-[28%]" />
-          <col className="w-[22%]" /><col className="w-[14%]" />
+          <col className="w-[32%]" /><col className="w-[30%]" /><col className="w-[24%]" /><col className="w-[14%]" />
         </colgroup>
         <thead className="bg-slate-50 dark:bg-slate-900/50">
           <tr>
             <th className={TH}>{amp ? x.col.ampDomain : x.col.domain}</th>
-            <th className={TH}>GEO</th>
             <th className={TH}>{x.col.failing}</th>
             <th className={TH}>{x.col.best}</th>
             <th className={TH}>{x.col.checked}</th>
@@ -445,7 +444,6 @@ function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; e
                 <div className="break-all font-mono text-xs">{r.domain}</div>
                 <AmpLine r={r} />
               </td>
-              <td className={`${TD} font-mono`}>{r.geo}</td>
               <td className={TD}><Failing r={r} /></td>
               <td className={TD}><Standing r={r} engine={engine} /></td>
               <td className={`${TD} whitespace-nowrap tabular-nums`}>{shortTime(r.checked_at)}</td>
@@ -453,6 +451,25 @@ function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; e
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+/** One table per country (user, 2026-11-29: "split … to AMP-домены + GEO
+ *  tables; for Основные домены: Search Engine + GEO tables"), each under the
+ *  country's tag and how many rows it holds. */
+function GeoTables({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engine?: string }) {
+  return (
+    <div className="space-y-2.5">
+      {byGeo(rows).map(([geo, list]) => (
+        <div key={geo} className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <span className={GEO_TAG}>{geo}</span>
+            <span className={`${HINT} tabular-nums`}>{list.length}</span>
+          </div>
+          <FailingTable rows={list} amp={amp} engine={engine} />
+        </div>
+      ))}
     </div>
   );
 }
@@ -577,28 +594,28 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
             <div className="space-y-1.5">
               <div className="text-sm font-medium">{x.failingMain(main.length)}</div>
               {main.length > 0 ? (
-                <div className="space-y-3 border-l-2 border-slate-200 pl-3 dark:border-slate-800">
+                <div className="space-y-4 border-l-2 border-slate-200 pl-3 dark:border-slate-800">
                   {inBoth && <p className={HINT}>{x.failingBothEngines}</p>}
                   {split.groups.map(g => (
-                    <div key={g.engine} className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        <Icon name="globe" className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                    <div key={g.engine} className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        <Icon name="globe" className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                         {g.engine === "yandex" ? t.variantLabel.yandex : g.engine === "google" ? t.variantLabel.google : g.engine}
                         <span className="font-normal tabular-nums text-slate-500 dark:text-slate-400">{g.rows.length}</span>
                       </div>
                       {g.rows.length > 0
-                        ? <FailingTable rows={g.rows} amp={false} engine={g.engine} />
+                        ? <GeoTables rows={g.rows} amp={false} engine={g.engine} />
                         : <p className={HINT}>{x.failingNoneInEngine}</p>}
                     </div>
                   ))}
                   {split.nowhere.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        <Icon name="dash" className="h-3.5 w-3.5 text-slate-400" />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        <Icon name="dash" className="h-4 w-4 text-slate-400" />
                         {x.failingNowhere(split.nowhere.length)}
                         <Tip text={x.failingNowhereHint} />
                       </div>
-                      <FailingTable rows={split.nowhere} amp={false} />
+                      <GeoTables rows={split.nowhere} amp={false} />
                     </div>
                   )}
                 </div>
@@ -609,7 +626,11 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
                 <div className="flex items-center gap-2 text-sm font-medium">
                   <Pill tone="info">AMP</Pill>{x.failingAmp(amp.length)}
                 </div>
-                {amp.length > 0 ? <FailingTable rows={amp} amp /> : <p className={HINT}>{x.failingNoneOfKind}</p>}
+                {amp.length > 0 ? (
+                  <div className="border-l-2 border-slate-200 pl-3 dark:border-slate-800">
+                    <GeoTables rows={amp} amp />
+                  </div>
+                ) : <p className={HINT}>{x.failingNoneOfKind}</p>}
               </div>
             )}
           </>

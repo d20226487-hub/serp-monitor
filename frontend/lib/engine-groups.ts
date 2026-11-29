@@ -69,3 +69,15 @@ export function elsewhere(r: BlockRow, engine: string): [string, number][] {
     .filter(([e, s]) => e !== engine && s.best_position !== null)
     .map(([e, s]) => [e, s.best_position as number]);
 }
+
+/** Rows by country, one table each (user, 2026-11-29: "Search Engine + GEO
+ *  tables … for better readability"): countries alphabetically, as the
+ *  Blocks tab orders them, each keeping the rows' order. */
+export function byGeo(rows: BlockRow[]): [string, BlockRow[]][] {
+  const out = new Map<string, BlockRow[]>();
+  for (const r of rows) {
+    if (!out.has(r.geo)) out.set(r.geo, []);
+    out.get(r.geo)!.push(r);
+  }
+  return [...out].sort(([a], [b]) => a.localeCompare(b));
+}

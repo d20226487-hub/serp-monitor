@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BlockRow } from "@/lib/api";
-import { byEngine, elsewhere } from "@/lib/engine-groups";
+import { byEngine, byGeo, elsewhere } from "@/lib/engine-groups";
 
 const standing = (best_position: number, best_keyword = "kw", keywords = 1) =>
   ({ keywords, best_position, best_keyword, last_seen: "2026-11-29T05:00:00" });
@@ -51,5 +51,20 @@ describe("byEngine", () => {
     const [google, yandex] = byEngine(rows).groups.map(g => g.rows.map(r => r.domain));
     expect(google).toEqual(["a.example", "b.example"]);
     expect(yandex).toEqual(["c.example", "b.example", "a.example"]);
+  });
+});
+
+describe("byGeo", () => {
+  it("one group per country, alphabetically, rows in their order", () => {
+    const rows = [
+      { ...row("a.example", { google: standing(1) }), geo: "KZ" },
+      { ...row("b.example", { google: standing(2) }), geo: "KG" },
+      { ...row("c.example", { google: standing(3) }), geo: "KZ" },
+    ];
+    expect(byGeo(rows).map(([geo, list]) => [geo, list.map(r => r.domain)])).toEqual([
+      ["KG", ["b.example"]],
+      ["KZ", ["a.example", "c.example"]],
+    ]);
+    expect(byGeo([])).toEqual([]);
   });
 });
