@@ -6,6 +6,7 @@ import {
   SerpIdentity,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n";
+import { resultPills } from "@/lib/position-pills";
 import { variantLabel } from "@/lib/browser-urls";
 import { Empty as KitEmpty, Meter, positionTone, serverTime, Tone, TONE_PILL } from "@/components/ui";
 import { Icon } from "@/components/icons";
@@ -284,33 +285,32 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                   {/* A span rather than one big link: the markers inside are
                       their own explanations now, and a button cannot sit
                       inside an anchor. */}
-                  {r.hits.map(h => (
+                  {/* One pill per result, in the page's own order: a domain at
+                      #1 and #2 is two pills, each linking to — and on hover
+                      naming — the page that ranks there. */}
+                  {resultPills(r.hits).map(({ hit: h, position, url, best }) => (
                     <span
-                      key={h.domain}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${TONE_PILL[positionTone(h.position)]}`}
+                      key={`${h.domain}-${position}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${TONE_PILL[positionTone(position)]}`}
                     >
                       <a
-                        href={h.url ?? undefined}
+                        href={url ?? undefined}
                         target="_blank"
                         rel="noreferrer"
-                        title={h.url ?? undefined}
+                        title={url ?? undefined}
                         className="inline-flex items-center gap-1.5 transition hover:underline"
                       >
-                        {/* Every place the domain holds on this page, best
-                            first: "1, 2" rather than "1" with a marker you
-                            have to hover to read. The colour stays the best's. */}
-                        <span className="font-semibold tabular-nums">
-                          {(h.positions?.length ? h.positions : [h.position]).join(", ")}
-                        </span>
+                        <span className="font-semibold tabular-nums">{position}</span>
                         <span className="font-mono">{h.domain}</span>
                       </a>
-                      {/* An AMP domain is not on the project's list, so the
-                          pill has to say whose it is. */}
+                      {/* An AMP domain is not on the project's list, so every
+                          pill of one has to say whose it is. */}
                       {h.amp_of && <AmpTag host={h.domain} site={h.amp_of} period={h.amp_period} />}
                       {/* Marked even when the raw host is hidden: a reader
                           must be able to see that a substitution happened
-                          without having to go looking for it. */}
-                      {h.substituted && (
+                          without having to go looking for it. On the result
+                          it was measured from, not on every pill. */}
+                      {best && h.substituted && (
                         <Tip
                           text={t.positions.substitutedHint(h.shown_host ?? "", h.linked_host ?? "")}
                           label={t.positions.substituted}
@@ -322,7 +322,7 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                       {/* Asked to resolve, nothing to resolve with. Shown so a
                           fallback to the raw link never passes for a resolved
                           one. */}
-                      {h.unresolved && (
+                      {best && h.unresolved && (
                         <Tip
                           text={t.positions.unresolvedHint}
                           label={t.positions.unresolvedHint}
@@ -331,7 +331,7 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                           ?
                         </Tip>
                       )}
-                      {h.substituted && showRaw && (
+                      {best && h.substituted && showRaw && (
                         <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                           → {h.linked_host}
                         </span>

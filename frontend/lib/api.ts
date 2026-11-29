@@ -387,6 +387,9 @@ export type PositionHit = {
   positions: number[];
   /** What those slots are worth together, as a share of the page. */
   share: number;
+  /** Every slot as [position, the URL ranking there], ascending — so each
+   *  result can be shown, and linked, on its own. */
+  slots?: [number, string | null][];
   url: string | null;
   /** The host the link actually opens. */
   linked_host: string | null;

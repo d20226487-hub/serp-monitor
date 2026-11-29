@@ -458,7 +458,9 @@ def project_positions(
     if not latest:
         return _empty(win)
 
-    cells = _hits(db, win, set(latest.values()))
+    # With slots: the column shows every result as its own pill, linked to
+    # the page that ranks there, so each needs its own URL.
+    cells = _hits(db, win, set(latest.values()), with_slots=True)
     weights = get_visibility_weights()
     on_page: dict[tuple, list[dict]] = {}
     for (*key, _host, run_id), cell in cells.items():
