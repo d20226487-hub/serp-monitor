@@ -44,20 +44,24 @@ export type PagePill =
   | ({ kind: "ours" } & ResultPill)
   | { kind: "rival"; position: number; domain: string; url: string | null };
 
-/** The first page: competitors down to here are always shown. */
-export const FIRST_PAGE = 10;
+/** How deep a row shows, as the reader picks it per engine (user,
+ *  2026-11-29: "add the filter, top 3, top 10 … By default, top 10 is
+ *  selected"). */
+export const TOP_CHOICES = [3, 10] as const;
+export type Top = (typeof TOP_CHOICES)[number];
 
-/** Every result of a row in page order, and the competitors below the first
- *  page folded away — on a 100-deep page a row of a hundred pills would bury
- *  the table. Ours are never folded, however deep: they are what the table
- *  is for. */
-export function pagePills(hits: PositionHit[], others: PageRival[] = []): {
+/** Every result of a row in page order, split at the depth chosen: the top
+ *  `top` shown, the rest folded behind a button — on a 100-deep page a row of
+ *  a hundred pills would bury the table. Ours below the cut fold too ("only
+ *  the top 3 results per each query will be displayed"); the button counts
+ *  them, so none goes missing without a word. */
+export function pagePills(hits: PositionHit[], others: PageRival[] = [], top: number = 10): {
   all: PagePill[]; shown: PagePill[]; folded: PagePill[];
 } {
   const all: PagePill[] = [
     ...resultPills(hits).map(p => ({ kind: "ours" as const, ...p })),
     ...others.map(o => ({ kind: "rival" as const, ...o })),
   ].sort((a, b) => a.position - b.position || (a.kind === "ours" ? -1 : 1));
-  const deep = (p: PagePill) => p.kind === "rival" && p.position > FIRST_PAGE;
+  const deep = (p: PagePill) => p.position > top;
   return { all, shown: all.filter(p => !deep(p)), folded: all.filter(deep) };
 }

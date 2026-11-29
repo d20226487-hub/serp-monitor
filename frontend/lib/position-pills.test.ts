@@ -49,11 +49,19 @@ describe("pagePills", () => {
     expect(folded).toEqual([]);
   });
 
-  it("folds competitors below the first page, never ours", () => {
+  it("shows the top 10 by default and folds the rest, ours included", () => {
     const others = Array.from({ length: 30 }, (_, i) => rival(`r${i + 1}.example`, i + 1)).filter(r => r.position !== 24);
     const { shown, folded } = pagePills([ours("site.example", 24)], others);
-    expect(shown.map(p => p.position)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 24]);
-    expect(folded.map(p => p.position)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30]);
+    expect(shown.map(p => p.position)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(folded.length).toBe(20);
+    expect(folded.filter(p => p.kind === "ours").map(p => p.position)).toEqual([24]);
+  });
+
+  it("with top 3, shows only the first three results", () => {
+    const others = [rival("a.example", 1), rival("b.example", 3), rival("c.example", 4)];
+    const { shown, folded } = pagePills([ours("site.example", 2), ours("site.example", 5)], others, 3);
+    expect(shown.map(p => [p.kind, p.position])).toEqual([["rival", 1], ["ours", 2], ["rival", 3]]);
+    expect(folded.map(p => [p.kind, p.position])).toEqual([["rival", 4], ["ours", 5]]);
   });
 
   it("with no competitors given, is just ours", () => {

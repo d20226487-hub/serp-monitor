@@ -6,7 +6,8 @@ import {
   SerpIdentity,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import { pagePills } from "@/lib/position-pills";
+import { pagePills, Top, TOP_CHOICES } from "@/lib/position-pills";
+import { oneOf, useSessionState } from "@/lib/session-state";
 import { variantLabel } from "@/lib/browser-urls";
 import { Empty as KitEmpty, Meter, positionTone, serverTime, Tone, TONE_PILL } from "@/components/ui";
 import { Icon } from "@/components/icons";
@@ -44,11 +45,15 @@ import { Tip } from "@/components/tip";
 function EngineSections<S extends SerpIdentity>({
   serps,
   render,
+  withTop = false,
 }: {
   serps: S[];
-  render: (serp: S) => ReactNode;
+  /** `top`: how deep the rows show, as picked in this engine's heading. */
+  render: (serp: S, top: Top) => ReactNode;
+  /** Put a "Top 3 / Top 10" switch in each engine's heading (the latest
+   *  view, where a row is the whole page). */
+  withTop?: boolean;
 }) {
-  const { t } = useT();
   const byEngine = new Map<string, S[]>();
   for (const serp of serps) {
     const list = byEngine.get(serp.engine);
@@ -59,25 +64,62 @@ function EngineSections<S extends SerpIdentity>({
   return (
     <>
       {[...byEngine.keys()].sort().map(engine => (
-        <section key={engine} className="space-y-5">
-          <h3 className="flex items-center gap-2 border-b border-slate-200 pb-2 text-lg font-semibold tracking-tight dark:border-slate-800">
-            <span className="grid h-7 w-7 place-items-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300">
-              <Icon name="globe" className="h-4 w-4" />
-            </span>
-            {engine === "yandex" ? t.variantLabel.yandex : t.variantLabel.google}
-            <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
-              {t.positions.serpCount((byEngine.get(engine) ?? []).length)}
-            </span>
-          </h3>
-          {/* Roomier than the gap inside a table so the eye groups these as
-              one engine's set rather than as unrelated blocks — but wide
-              enough that two stacked tables never read as one. */}
-          <div className="space-y-8">
-            {(byEngine.get(engine) ?? []).map(serp => render(serp))}
-          </div>
-        </section>
+        <EngineSection key={engine} engine={engine} serps={byEngine.get(engine) ?? []} render={render} withTop={withTop} />
       ))}
     </>
+  );
+}
+
+const TOP_VALUES = TOP_CHOICES.map(String) as `${Top}`[];
+
+function EngineSection<S extends SerpIdentity>({ engine, serps, render, withTop }: {
+  engine: string; serps: S[]; render: (serp: S, top: Top) => ReactNode; withTop: boolean;
+}) {
+  const { t } = useT();
+  // Per engine, kept for this browser tab; Top 10 until the reader picks
+  // (user, 2026-11-29: "By default, top 10 is selected").
+  const [top, setTop] = useSessionState<`${Top}`>(`serp-monitor:positions-top:${engine}`, "10", oneOf(TOP_VALUES));
+  return (
+    <section className="space-y-5">
+      <h3 className="flex items-center gap-2 border-b border-slate-200 pb-2 text-lg font-semibold tracking-tight dark:border-slate-800">
+        <span className="grid h-7 w-7 place-items-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+          <Icon name="globe" className="h-4 w-4" />
+        </span>
+        {engine === "yandex" ? t.variantLabel.yandex : t.variantLabel.google}
+        <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+          {t.positions.serpCount(serps.length)}
+        </span>
+        {withTop && (
+          <span
+            role="group"
+            aria-label={t.positions.topAria}
+            className="ml-auto inline-flex overflow-hidden rounded-lg border border-slate-300 text-xs font-normal tracking-normal dark:border-slate-700"
+          >
+            {TOP_VALUES.map(v => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => setTop(v)}
+                aria-pressed={top === v}
+                className={`border-l px-2.5 py-1 transition first:border-l-0 dark:border-slate-700 ${
+                  top === v
+                    ? "bg-slate-900 font-medium text-white dark:bg-slate-100 dark:text-slate-900"
+                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                }`}
+              >
+                {t.positions.topN(Number(v))}
+              </button>
+            ))}
+          </span>
+        )}
+      </h3>
+      {/* Roomier than the gap inside a table so the eye groups these as one
+          engine's set rather than as unrelated blocks — but wide enough that
+          two stacked tables never read as one. */}
+      <div className="space-y-8">
+        {serps.map(serp => render(serp, Number(top) as Top))}
+      </div>
+    </section>
   );
 }
 
@@ -181,7 +223,8 @@ export function PositionTable({ data }: { data: ProjectPositions }) {
       )}
       <EngineSections
         serps={data.serps}
-        render={serp => (
+        withTop
+        render={(serp, top) => (
           <SerpCard
             key={serp.key}
             serp={serp}
@@ -207,7 +250,7 @@ export function PositionTable({ data }: { data: ProjectPositions }) {
               ) : undefined
             }
           >
-            <LatestRows serp={serp} showRaw={showRaw} />
+            <LatestRows serp={serp} showRaw={showRaw} top={top} />
           </SerpCard>
         )}
       />
@@ -266,10 +309,11 @@ const RIVAL_PILL =
  *  the results as they are, not only the project domains"): ours as they
  *  were, competitors in brown. Competitors below the first page fold behind a
  *  button — ours never do. See lib/position-pills. */
-function PageCell({ r, showRaw }: { r: PositionRow; showRaw: boolean }) {
+function PageCell({ r, showRaw, top }: { r: PositionRow; showRaw: boolean; top: Top }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  const { all, shown, folded } = pagePills(r.hits, r.others);
+  const { all, shown, folded } = pagePills(r.hits, r.others, top);
+  const oursFolded = folded.filter(p => p.kind === "ours").length;
   const pills = open ? all : shown;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -342,16 +386,21 @@ function PageCell({ r, showRaw }: { r: PositionRow; showRaw: boolean }) {
           type="button"
           onClick={() => setOpen(o => !o)}
           aria-expanded={open}
-          className="rounded-full border border-dashed border-[#c9ad8c] px-2 py-0.5 text-xs text-[#6b4423] transition hover:bg-[#f1e6da] dark:border-[#6b4e33] dark:text-[#dcb994] dark:hover:bg-[#36261a]"
+          className={`rounded-full border border-dashed px-2 py-0.5 text-xs transition ${
+            oursFolded > 0 && !open
+              // Some of ours are below the cut: say so in their colour.
+              ? "border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+              : "border-[#c9ad8c] text-[#6b4423] hover:bg-[#f1e6da] dark:border-[#6b4e33] dark:text-[#dcb994] dark:hover:bg-[#36261a]"
+          }`}
         >
-          {open ? t.positions.rivalsFold : t.positions.rivalsMore(folded.length)}
+          {open ? t.positions.rivalsFold : t.positions.rivalsMore(folded.length, oursFolded)}
         </button>
       )}
     </div>
   );
 }
 
-function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
+function LatestRows({ serp, showRaw, top }: { serp: SerpGroup; showRaw: boolean; top: Top }) {
   const { t } = useT();
   return (
     <table className="w-full text-sm">
@@ -380,7 +429,7 @@ function LatestRows({ serp, showRaw }: { serp: SerpGroup; showRaw: boolean }) {
                 character when a space would do. */}
             <td className="break-words px-3 py-2.5 text-sm font-medium">{r.keyword}</td>
             <td className="px-3 py-2">
-              <PageCell r={r} showRaw={showRaw} />
+              <PageCell r={r} showRaw={showRaw} top={top} />
             </td>
             {/* Monopolisation: how much of this page the project holds. Every
                 slot counts, weighted by position, so #2 + #5 + #6 is not the
