@@ -71,6 +71,12 @@ def in_serps(positions: dict, geos: list[str]) -> list[dict]:
 
     Every AMP host on a page is a hit of its own, so yesterday's AMP domain
     still listed beside today's is a row here as well.
+
+    `by_engine` is the same standing per search engine — {"google": {keywords,
+    best_position, best_keyword, last_seen}, "yandex": …} — because the two are
+    handled differently (user, 2026-11-29: "add a subgroup: Yandex vs Google
+    because each is handled differently"): a domain at #2 in Yandex and #9 in
+    Google is listed under each with its own place there.
     """
     allowed = set(geos)
     found: dict[tuple[str, str], dict] = {}
@@ -86,16 +92,22 @@ def in_serps(positions: dict, geos: list[str]) -> list[dict]:
                     # On an AMP domain: the project domain it is the AMP domain of.
                     **({"main_domain": hit["amp_of"]} if hit.get("amp_of") else {}),
                 })
-                entry["keywords"].add(row["keyword"].strip().lower())
-                entry["engines"].add(serp["engine"])
-                if entry["best_position"] is None or hit["position"] < entry["best_position"]:
-                    entry.update(best_position=hit["position"], best_keyword=row["keyword"],
-                                 best_engine=serp["engine"])
+                engine = serp["engine"]
+                entry["engines"].add(engine)
+                per = entry.setdefault("by_engine", {}).setdefault(engine, {
+                    "keywords": set(), "best_position": None, "best_keyword": None, "last_seen": None})
                 seen = row.get("checked_at")
-                if seen is not None and (entry["last_seen"] is None or seen > entry["last_seen"]):
-                    entry["last_seen"] = seen
+                for target in (entry, per):
+                    target["keywords"].add(row["keyword"].strip().lower())
+                    if target["best_position"] is None or hit["position"] < target["best_position"]:
+                        target.update(best_position=hit["position"], best_keyword=row["keyword"])
+                        if target is entry:
+                            entry["best_engine"] = engine
+                    if seen is not None and (target["last_seen"] is None or seen > target["last_seen"]):
+                        target["last_seen"] = seen
     return [
-        {**e, "keywords": len(e["keywords"]), "engines": sorted(e["engines"])}
+        {**e, "keywords": len(e["keywords"]), "engines": sorted(e["engines"]),
+         "by_engine": {k: {**v, "keywords": len(v["keywords"])} for k, v in sorted(e["by_engine"].items())}}
         for e in found.values()
     ]
 
@@ -117,6 +129,7 @@ def amp_rows(rows: list[dict], amp: dict[str, list[str]]) -> list[dict]:
                 "keywords": r["keywords"], "engines": r["engines"],
                 "best_position": r["best_position"], "best_keyword": r["best_keyword"],
                 "best_engine": r["best_engine"], "last_seen": r["last_seen"],
+                "by_engine": r.get("by_engine") or {},
             })
     return out
 
@@ -155,7 +168,7 @@ def period_rows(standing: list[dict], checks: list[dict],
 
     def empty(geo: str, domain: str) -> dict:
         return {"geo": geo, "domain": domain, "keywords": None, "engines": [], "best_position": None,
-                "best_keyword": None, "best_engine": None, "last_seen": None}
+                "best_keyword": None, "best_engine": None, "last_seen": None, "by_engine": {}}
 
     def with_check(row: dict, check: dict | None) -> dict:
         proxies = dict(check["statuses"] or {}) if check else None
@@ -216,6 +229,7 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
             "keywords": where.get("keywords"), "engines": where.get("engines") or [],
             "best_position": where.get("best_position"), "best_keyword": where.get("best_keyword"),
             "best_engine": where.get("best_engine"), "last_seen": where.get("last_seen"),
+            "by_engine": where.get("by_engine") or {},
             "proxies": proxies, "checked_at": check["checked_at"], "kind": NOT_PASS,
             "direct": bool(check.get("direct")),
         }

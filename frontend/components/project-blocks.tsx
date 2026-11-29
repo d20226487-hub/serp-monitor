@@ -6,6 +6,7 @@ import { Button, Callout, Card, Empty, Pill, SectionTitle } from "@/components/u
 import { Icon } from "@/components/icons";
 import { Tip } from "@/components/tip";
 import { ampPeriodText } from "@/lib/amp-period";
+import { byEngine, elsewhere } from "@/lib/engine-groups";
 import { RANGE_PRESETS, RangePreset, customRange, rangeFor, toInputValue, toQuery } from "@/lib/date-range";
 import { isDateInput, isText, oneOf, useSessionState } from "@/lib/session-state";
 
@@ -104,8 +105,12 @@ function AmpLine({ r }: { r: BlockRow }) {
 }
 
 /** Where the domain ranks: its best position, on which query and engines. */
-function Standing({ r }: { r: BlockRow }) {
+/** Where a row stands. With `engine` — a row of that engine's subgroup — the
+ *  heading already names the engine, so the note names the OTHER engines
+ *  that show the domain, and where. */
+function Standing({ r, engine }: { r: BlockRow; engine?: string }) {
   const { t } = useT();
+  const name = (e: string) => (e === "yandex" ? t.variantLabel.yandex : e === "google" ? t.variantLabel.google : e);
   // No SERP on record around the check shows it: nothing to say here.
   if (r.best_position === null || r.best_position === undefined) {
     return <span className="text-slate-400 dark:text-slate-600">—</span>;
@@ -117,8 +122,9 @@ function Standing({ r }: { r: BlockRow }) {
       <span className="font-semibold tabular-nums">#{r.best_position}</span>
       <div className={`mt-0.5 ${HINT}`}>
         {r.best_keyword}
-        {" · "}
-        {r.engines.map(e => (e === "yandex" ? t.variantLabel.yandex : t.variantLabel.google)).join(", ")}
+        {engine
+          ? elsewhere(r, engine).map(([e, p]) => <span key={e}>{" · "}{t.tools.blocks.alsoIn(name(e), p)}</span>)
+          : <>{" · "}{r.engines.map(name).join(", ")}</>}
         {viaMain && <>{" · "}{t.tools.blocks.viaMain}</>}
       </div>
     </>
@@ -410,12 +416,18 @@ function Failing({ r }: { r: BlockRow }) {
   );
 }
 
-function FailingTable({ rows, amp }: { rows: BlockRow[]; amp: boolean }) {
+function FailingTable({ rows, amp, engine }: { rows: BlockRow[]; amp: boolean; engine?: string }) {
   const { t } = useT();
   const x = t.tools.blocks;
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-      <table className="w-full text-sm">
+      {/* Fixed widths, so the per-engine tables stacked on the Overview line
+          up column for column and read as one list. */}
+      <table className="w-full min-w-[640px] table-fixed text-sm">
+        <colgroup>
+          <col className="w-[28%]" /><col className="w-[8%]" /><col className="w-[28%]" />
+          <col className="w-[22%]" /><col className="w-[14%]" />
+        </colgroup>
         <thead className="bg-slate-50 dark:bg-slate-900/50">
           <tr>
             <th className={TH}>{amp ? x.col.ampDomain : x.col.domain}</th>
@@ -434,7 +446,7 @@ function FailingTable({ rows, amp }: { rows: BlockRow[]; amp: boolean }) {
               </td>
               <td className={`${TD} font-mono`}>{r.geo}</td>
               <td className={TD}><Failing r={r} /></td>
-              <td className={TD}><Standing r={r} /></td>
+              <td className={TD}><Standing r={r} engine={engine} /></td>
               <td className={`${TD} whitespace-nowrap tabular-nums`}>{shortTime(r.checked_at)}</td>
             </tr>
           ))}
@@ -491,6 +503,10 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
 
   const main = data?.rows ?? [];
   const amp = data?.amp_rows ?? [];
+  // Google and Yandex are handled differently (user, 2026-11-29), so the
+  // main domains are read per engine. See lib/engine-groups.
+  const split = useMemo(() => byEngine(data?.rows ?? []), [data]);
+  const inBoth = split.groups.reduce((n, g) => n + g.rows.length, 0) > main.length - split.nowhere.length;
   const total = main.length + amp.length;
   const anyChecks = !!data && (data.checked > 0 || data.amp_checked > 0);
   const link = (
@@ -559,7 +575,33 @@ export function ProjectNotPassingCard({ projectId, reloadKey = 0, onOpenBlocks }
             </p>
             <div className="space-y-1.5">
               <div className="text-sm font-medium">{x.failingMain(main.length)}</div>
-              {main.length > 0 ? <FailingTable rows={main} amp={false} /> : <p className={HINT}>{x.failingNoneOfKind}</p>}
+              {main.length > 0 ? (
+                <div className="space-y-3 border-l-2 border-slate-200 pl-3 dark:border-slate-800">
+                  {inBoth && <p className={HINT}>{x.failingBothEngines}</p>}
+                  {split.groups.map(g => (
+                    <div key={g.engine} className="space-y-1">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <Icon name="globe" className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                        {g.engine === "yandex" ? t.variantLabel.yandex : g.engine === "google" ? t.variantLabel.google : g.engine}
+                        <span className="font-normal tabular-nums text-slate-500 dark:text-slate-400">{g.rows.length}</span>
+                      </div>
+                      {g.rows.length > 0
+                        ? <FailingTable rows={g.rows} amp={false} engine={g.engine} />
+                        : <p className={HINT}>{x.failingNoneInEngine}</p>}
+                    </div>
+                  ))}
+                  {split.nowhere.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <Icon name="dash" className="h-3.5 w-3.5 text-slate-400" />
+                        {x.failingNowhere(split.nowhere.length)}
+                        <Tip text={x.failingNowhereHint} />
+                      </div>
+                      <FailingTable rows={split.nowhere} amp={false} />
+                    </div>
+                  )}
+                </div>
+              ) : <p className={HINT}>{x.failingNoneOfKind}</p>}
             </div>
             {data.has_amp && (
               <div className="space-y-1.5">

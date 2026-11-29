@@ -198,6 +198,11 @@ export type BlockRow = {
   best_keyword: string | null;
   best_engine: string | null;
   last_seen: string | null;
+  /** The same standing per search engine ({"google": {…}, "yandex": {…}});
+   *  empty where no SERP on record shows it. */
+  by_engine?: Record<string, {
+    keywords: number; best_position: number | null; best_keyword: string | null; last_seen: string | null;
+  }>;
   /** Its country is switched on for sending to the Proxy Checker. Not on the
    *  Overview's period list, which is about what was checked, not what will be. */
   sending?: boolean;

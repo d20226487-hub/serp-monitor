@@ -68,6 +68,16 @@ class TestInSerps:
         assert in_serps({"serps": []}, ["KG"]) == []
         assert in_serps(POSITIONS, []) == []
 
+    def test_the_same_standing_per_engine(self):
+        # Google and Yandex are handled differently, so each says where the
+        # domain stands in it: #1 for two keywords in Google, #2 in Yandex.
+        kg = self.by_key()[("KG", "zazino.kg")]
+        assert kg["by_engine"] == {
+            "google": {"keywords": 2, "best_position": 1, "best_keyword": "zazino", "last_seen": TUE},
+            "yandex": {"keywords": 1, "best_position": 2, "best_keyword": "Zazino", "last_seen": TUE},
+        }
+        assert list(self.by_key()[("KG", "lucky-zazino.pro")]["by_engine"]) == ["google"]
+
 
 #: The Proxy Checker's answer, as the user gave it (2026-10-06).
 ANSWER = {
@@ -230,6 +240,11 @@ class TestNotPassingInAPeriod:
         main, _amp = not_passing([self.check("older.example", self.DOWN)], self.STANDING)
         assert [r["domain"] for r in main] == ["older.example"]
         assert main[0]["best_position"] is None and main[0]["engines"] == []
+        assert main[0]["by_engine"] == {}
+
+    def test_a_row_carries_its_standing_per_engine(self):
+        main, _amp = not_passing([self.check("zazino.kg", self.DOWN)], self.STANDING)
+        assert {e: s["best_position"] for e, s in main[0]["by_engine"].items()} == {"google": 1, "yandex": 2}
 
     def test_an_amp_domain_goes_to_the_amp_table_under_the_site_it_was_the_amp_domain_of(self):
         checks = [
