@@ -1,7 +1,21 @@
+# The project's name, whatever the folder it is cloned into: deploy.sh finds
+# this app's own images by it.
+name: serp-monitor
+
+# Each container's log is kept to 3 files of 10 MB (user, 2026-11-29: "what
+# about docker images and log rotation can we build something?"). Docker's
+# default keeps every line forever, on a disk the server's other tools share.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   api:
     build: ./backend
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     volumes:
       - ./data:/data
@@ -14,6 +28,7 @@ services:
       args:
         NEXT_PUBLIC_API_BASE: /api
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     expose:
       - "3000"
@@ -23,6 +38,7 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     env_file: .env
     ports:
       - "${HTTP_PORT:-8080}:80"

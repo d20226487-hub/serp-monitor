@@ -64,6 +64,18 @@ HTTPS_PORT=443
 
 Point DNS at your VPS — Caddy issues a Let's Encrypt cert automatically on first request.
 
+### Updating
+
+```bash
+./deploy.sh
+```
+
+Pulls the latest code, rebuilds and restarts, then removes what earlier builds left behind: this app's untagged images, and build cache unused for a week. Docker keeps one build cache for the whole server, so that part trims other tools' cache too; it only makes their next build slower. The script refuses while a run is in progress, because a restart would stop it (`FORCE=1 ./deploy.sh` to go ahead anyway). Extra compose files, such as a Traefik overlay, go in `.env` as `COMPOSE_FILE=docker-compose.yml:docker-compose.traefik.yml`.
+
+Each container's log is capped at 3 files of 10 MB (`docker-compose.yml`).
+
+**Backups:** the database runs in WAL mode. Copy `data/` with the API stopped, or copy `serp.db` together with `serp.db-wal` and `serp.db-shm`; `serp.db` alone can miss the latest changes.
+
 ### Optional: basic auth at the Caddy layer
 
 Recommended whenever this tool is reachable beyond your VPN. The `Caddyfile` ships with the `basic_auth` block commented out — open the file and follow the inline instructions, plus set in `.env`:
