@@ -1,9 +1,12 @@
 "use client";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { api, Project } from "@/lib/api";
+import { api, Project, TrashedProject } from "@/lib/api";
 import { useT } from "@/lib/i18n";
+import { ProjectContents, serverMessage } from "@/lib/project-trash";
+import { ProjectDeleteDialog } from "@/components/project-delete-dialog";
 import { ProjectForm } from "@/components/project-form";
+import { ProjectsTrash } from "@/components/projects-trash";
 import { Button, Card, Empty, ErrorNote } from "@/components/ui";
 import { Icon, type IconName } from "@/components/icons";
 
@@ -41,10 +44,17 @@ export default function ProjectsPage() {
   const [editing, setEditing] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [trash, setTrash] = useState<{ days: number; projects: TrashedProject[] }>({ days: 30, projects: [] });
+  // The project being deleted, with what that concerns; `forever`: from the trash.
+  const [deleting, setDeleting] = useState<
+    { id: number; name: string; days: number; contents: ProjectContents; forever: boolean } | null
+  >(null);
 
   const load = useCallback(async () => {
     try {
-      setProjects(await api.listProjects());
+      const [list, bin] = await Promise.all([api.listProjects(), api.projectsTrash()]);
+      setProjects(list);
+      setTrash(bin);
       setErr(null);
     } catch (e: any) {
       setErr(e?.message ?? String(e));
@@ -76,12 +86,30 @@ export default function ProjectsPage() {
   }
 
   async function remove(p: Project) {
-    // Naming the consequence rather than asking "are you sure": the jobs are
-    // not deleted with the folder, and that is the thing someone hesitating
-    // over this button actually wants to know.
-    if (!confirm(t.projects.deleteConfirm(p.name, p.job_count))) return;
-    await api.deleteProject(p.id);
+    // The dialog names the consequences, counted by the server, rather than
+    // asking "are you sure" — and wants the project's name typed.
+    try {
+      const { days, contents } = await api.projectDeletion(p.id);
+      setDeleting({ id: p.id, name: p.name, days, contents, forever: false });
+    } catch (e) {
+      setErr(serverMessage(e));
+    }
+  }
+
+  async function confirmDelete(typed: string) {
+    if (!deleting) return;
+    await (deleting.forever ? api.deleteProjectForever : api.deleteProject)(deleting.id, typed);
+    setDeleting(null);
     await load();
+  }
+
+  async function restore(p: TrashedProject) {
+    try {
+      await api.restoreProject(p.id);
+      await load();
+    } catch (e) {
+      setErr(serverMessage(e));
+    }
   }
 
   return (
@@ -187,6 +215,24 @@ export default function ProjectsPage() {
             )
           ))}
         </div>
+      )}
+
+      <ProjectsTrash
+        projects={trash.projects}
+        onRestore={restore}
+        onForever={p => setDeleting({ id: p.id, name: p.name, days: trash.days, contents: p.contents, forever: true })}
+      />
+
+      {deleting && (
+        <ProjectDeleteDialog
+          key={`${deleting.id}-${deleting.forever}`}
+          name={deleting.name}
+          days={deleting.days}
+          contents={deleting.contents}
+          forever={deleting.forever}
+          onConfirm={confirmDelete}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </div>
   );

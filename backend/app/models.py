@@ -85,6 +85,9 @@ class Project(Base):
     #: When the timer was set (naive UTC): the checks fall at this moment plus
     #: whole intervals, so a restart of the app does not move them.
     direct_check_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: When it was put in the trash (naive UTC); NULL: it is not there. See
+    #: trash.py, and live_projects.py for what "in the trash" hides.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 

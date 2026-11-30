@@ -60,6 +60,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from ._redact import redact
 from .app_settings import _get, _set
 from .db import SessionLocal
+from .live_projects import live_project
 from .models import AmpDomain, AmpDomainSeen, AmpEndpoint, Project
 
 log = logging.getLogger(__name__)
@@ -450,7 +451,7 @@ def refresh_endpoint(endpoint_id: int, client: httpx.Client | None = None) -> bo
     db = SessionLocal()
     try:
         endpoint = db.get(AmpEndpoint, endpoint_id)
-        project = db.get(Project, endpoint.project_id) if endpoint else None
+        project = live_project(db, endpoint.project_id) if endpoint else None
         if endpoint is None or project is None:
             return False
         names = rotator_names(project)

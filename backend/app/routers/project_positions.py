@@ -80,6 +80,7 @@ from ..amp_rotator import AmpPeriod, amp_hosts, amp_periods, as_dates
 from ..app_settings import get_visibility_weights
 from ..db import get_db
 from ..engine_domains import yandex_domain_for
+from ..live_projects import project_or_404
 from ..models import Job, JobRun, Project, Result
 from ..positions_csv import Page, PageResult, counted_host, grid_rows, list_rows, ours_index, to_csv
 from ..visibility import share, visibility
@@ -212,9 +213,7 @@ class _Window(NamedTuple):
 
 
 def _window(db: Session, project_id: int, start: str | None, end: str | None) -> _Window:
-    project = db.get(Project, project_id)
-    if not project:
-        raise HTTPException(404)
+    project = project_or_404(db, project_id)
 
     started_from = _parse_stamp(start, "start")
     started_to = _parse_stamp(end, "end")

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from .. import serp_csv
 from ..db import get_db
+from ..live_projects import project_or_404
 from ..models import Job, JobRun, Project, Result, ToolDelivery
 from ..proxy_checker import after_run as proxy_checker_after_run
 from ..proxy_checker import auto_after_run, effective_mode
@@ -96,9 +97,7 @@ def upload_serp_csv(
     tz: int = Form(0, ge=-840, le=840, description="The uploader's offset from UTC, minutes east"),
     db: Session = Depends(get_db),
 ):
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(404)
+    project = project_or_404(db, project_id)
     # A plain `def`, so this runs off the event loop: reading, parsing and a
     # few thousand inserts must not stall every other request meanwhile.
     raw = file.file.read(MAX_BYTES + 1)
@@ -283,10 +282,7 @@ def _uploads(db: Session, project: Project) -> list[dict]:
 
 
 def _project(db: Session, project_id: int) -> Project:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(404)
-    return project
+    return project_or_404(db, project_id)
 
 
 @router.get("/projects/{project_id}/serp-csv")

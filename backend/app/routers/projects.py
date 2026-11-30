@@ -19,12 +19,11 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..amp_rotator import remove_project as remove_amp_endpoints
 from ..db import get_db
+from ..live_projects import project_or_404
 from ..models import Job, Project
 from ..providers.domain_paste import clean_domain_list, typed_with_www
 from ..proxy_checker import detach_project
-from ..scheduler import remove_amp_rotator_schedule, remove_project_schedules
 from ..schemas import ProjectCreate, ProjectOut, ProjectUpdate
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -105,18 +104,28 @@ def _out(project: Project, summary: _Summary) -> ProjectOut:
     )
 
 
-def _name_taken(db: Session, name: str, *, exclude_id: int | None = None) -> bool:
-    """Case-insensitively, since two projects called "Acme" and "acme" would be
-    two folders nobody could tell apart in the jobs list."""
-    q = db.query(Project).filter(func.lower(Project.name) == name.strip().lower())
-    if exclude_id is not None:
-        q = q.filter(Project.id != exclude_id)
-    return db.query(q.exists()).scalar()
+def _check_name(db: Session, name: str, *, exclude_id: int | None = None) -> None:
+    """409 if the name is another project's — case-insensitively, since two
+    projects called "Acme" and "acme" would be two folders nobody could tell
+    apart in the jobs list. A project in the trash keeps its name, so that it
+    can be restored; the message says where the name is."""
+    # Compared here and not by the database: SQLite's lower() folds ASCII only,
+    # so a Cyrillic name was never found taken — not even the very same one.
+    wanted = name.strip().casefold()
+    taken = [deleted for pid, other, deleted in db.query(Project.id, Project.name, Project.deleted_at).all()
+             if pid != exclude_id and other.strip().casefold() == wanted]
+    if not taken:
+        return
+    if all(deleted is not None for deleted in taken):
+        raise HTTPException(
+            409, f"A project named {name!r} is in the trash: restore it, or delete it for good, to use the name")
+    raise HTTPException(409, f"A project named {name!r} already exists")
 
 
 @router.get("", response_model=list[ProjectOut])
 def list_projects(db: Session = Depends(get_db)):
-    projects = db.query(Project).order_by(func.lower(Project.name)).all()
+    projects = (db.query(Project).filter(Project.deleted_at.is_(None))
+                .order_by(func.lower(Project.name)).all())
     summaries = _summaries(db, [p.id for p in projects])
     return [_out(p, summaries.get(p.id, _Summary())) for p in projects]
 
@@ -124,8 +133,7 @@ def list_projects(db: Session = Depends(get_db)):
 @router.post("", response_model=ProjectOut)
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
     name = payload.name.strip()
-    if _name_taken(db, name):
-        raise HTTPException(409, f"A project named {name!r} already exists")
+    _check_name(db, name)
     project = Project(
         name=name,
         domains=clean_domain_list(payload.domains),
@@ -143,9 +151,7 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
 
 @router.get("/{project_id}", response_model=ProjectOut)
 def get_project(project_id: int, db: Session = Depends(get_db)):
-    project = db.get(Project, project_id)
-    if not project:
-        raise HTTPException(404)
+    project = project_or_404(db, project_id)
     return _out(project, _summaries(db, [project_id]).get(project_id, _Summary()))
 
 
@@ -153,14 +159,11 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
 def update_project(
     project_id: int, payload: ProjectUpdate, db: Session = Depends(get_db),
 ):
-    project = db.get(Project, project_id)
-    if not project:
-        raise HTTPException(404)
+    project = project_or_404(db, project_id)
     fields = payload.model_fields_set
     if "name" in fields and payload.name is not None:
         name = payload.name.strip()
-        if _name_taken(db, name, exclude_id=project_id):
-            raise HTTPException(409, f"A project named {name!r} already exists")
+        _check_name(db, name, exclude_id=project_id)
         project.name = name
     if "domains" in fields:
         project.domains = clean_domain_list(payload.domains)
@@ -172,38 +175,7 @@ def update_project(
     return _out(project, _summaries(db, [project_id]).get(project_id, _Summary()))
 
 
-@router.delete("/{project_id}")
-def delete_project(project_id: int, db: Session = Depends(get_db)):
-    """Delete the project. Its jobs survive, ungrouped.
-
-    Deleting a folder must not delete what is filed in it: those jobs carry
-    their keywords, their schedule and every run they have ever made. They come
-    back as ungrouped and can be filed again.
-    """
-    project = db.get(Project, project_id)
-    if not project:
-        raise HTTPException(404)
-    # Explicit rather than relying on ON DELETE SET NULL: SQLite only enforces
-    # foreign keys when the pragma is on, and a silently orphaned project_id
-    # would point at nothing and hide those jobs from every folder.
-    freed = (
-        db.query(Job)
-        .filter(Job.project_id == project_id)
-        .update({Job.project_id: None}, synchronize_session=False)
-    )
-    # The project's AMP Rotator endpoints go with it, for the same reason they
-    # are removed by hand: nothing cascades here.
-    amp_endpoint_ids = remove_amp_endpoints(db, project_id)
-    # Its sends and the proxies' answers are kept, under no project: left under
-    # the id, they would be shown as the next project's that gets it.
-    detach_project(db, project_id)
-    db.delete(project)
-    db.commit()
-    for endpoint_id in amp_endpoint_ids:
-        remove_amp_rotator_schedule(endpoint_id)
-    # Its daily send and its checks without a SERP would tick for nothing.
-    remove_project_schedules(project_id)
-    return {"ok": True, "jobs_ungrouped": freed}
+# Deleting a project — the trash — is routers/trash.py.
 
 
 # --- the project's keywords --------------------------------------------------
@@ -318,9 +290,7 @@ def set_clusters(have: dict | None, changes: dict[str, str | None]) -> dict[str,
 
 @router.post("/{project_id}/keywords/remove")
 def remove_project_keywords(project_id: int, payload: KeywordsRemoveIn, db: Session = Depends(get_db)):
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(404)
+    project = project_or_404(db, project_id)
     drop = {_key(k) for k in payload.keywords if k.strip()}
     jobs_changed = removed = 0
     for job in db.query(Job).filter(Job.project_id == project_id).all():
@@ -338,9 +308,7 @@ def remove_project_keywords(project_id: int, payload: KeywordsRemoveIn, db: Sess
 
 @router.post("/{project_id}/keywords/add")
 def add_project_keywords(project_id: int, payload: KeywordsAddIn, db: Session = Depends(get_db)):
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(404)
+    project = project_or_404(db, project_id)
     added: list[str] = []
     job_id: int | None = None
     # Only clusters to set: no job is touched — or made.

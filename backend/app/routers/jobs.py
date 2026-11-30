@@ -3,6 +3,7 @@ from sqlalchemy import String, func, or_
 from sqlalchemy.orm import Session
 
 from ..db import IS_SQLITE, get_db
+from ..live_projects import IN_TRASH, job_in_trash, live_project, trashed_ids
 from ..models import Job, JobRun, Project
 from ..providers import PROVIDERS
 from ..scheduler import remove_schedule, schedule_info, scheduler_timezone, upsert_schedule, validate_cron
@@ -72,8 +73,11 @@ def _check_project(db: Session, project_id: int | None) -> None:
     will never draw, and the job disappears from the UI while still running on
     its schedule.
     """
-    if project_id is not None and not db.get(Project, project_id):
-        raise HTTPException(400, f"project {project_id} does not exist")
+    if project_id is None or live_project(db, project_id):
+        return
+    if db.query(Project.id).filter(Project.id == project_id).first():
+        raise HTTPException(400, IN_TRASH)
+    raise HTTPException(400, f"project {project_id} does not exist")
 
 
 @router.get("", response_model=JobPage)
@@ -98,7 +102,9 @@ def list_jobs(
     fold Cyrillic anyway — between them, no LIKE written in Russian could ever
     match. See that module for the details.
     """
-    query = db.query(Job)
+    # A project in the trash takes its jobs out of sight with it; they come
+    # back with it, or ungrouped when it goes for good.
+    query = db.query(Job).filter(or_(Job.project_id.is_(None), Job.project_id.notin_(trashed_ids(db))))
     if project_id is not None:
         query = query.filter(Job.project_id == project_id)
     elif ungrouped:
@@ -195,6 +201,8 @@ async def run_now(job_id: int, bg: BackgroundTasks, db: Session = Depends(get_db
     job = db.get(Job, job_id)
     if not job:
         raise HTTPException(404)
+    if job_in_trash(db, job):
+        raise HTTPException(409, IN_TRASH)
     run = create_run(db, job_id, triggered_by="manual")
     bg.add_task(run_job_async, run.id)
     return run

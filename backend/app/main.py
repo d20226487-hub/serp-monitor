@@ -14,13 +14,14 @@ from .amp_rotator import remember_current as amp_rotator_remember_current
 from .provider_locations import warm_up as warm_up_locations
 from .routers import (
     amp_rotator as amp_rotator_router, export, jobs, keyword_volumes, locations, project_positions,
-    projects, runs, serp_upload, settings as settings_router, tools,
+    projects, runs, serp_upload, settings as settings_router, tools, trash as trash_router,
 )
 from .scheduler import (
     get_scheduler, prune_amp_rotator_schedules, prune_project_schedules, reload_all_schedules,
     reload_tool_schedules,
 )
 from .tasks import mark_orphaned_runs_failed
+from .trash import schedule_purge
 
 
 def _configure_logging() -> None:
@@ -187,6 +188,8 @@ def _migrate_sqlite_columns() -> None:
         ("run_queries", "attempts", "INTEGER"),
         # Domains the user wrote with www., for the AMP rotator request only.
         ("projects", "www_domains", "JSON"),
+        # In the trash since; NULL = not in it.
+        ("projects", "deleted_at", "DATETIME"),
     ]
     # Values to backfill into rows that predate a column. ALTER TABLE ADD COLUMN
     # without a DEFAULT leaves existing rows NULL, which then fails response
@@ -254,6 +257,8 @@ async def lifespan(_: FastAPI):
         prune_project_schedules(db)
     finally:
         db.close()
+    # Projects whose days in the trash are over, now and once a day.
+    schedule_purge()
     # DataForSEO's location list and the saved locations' Google IDs, fetched
     # in the background so the job form never waits for them.
     warm_up_locations()
@@ -277,6 +282,7 @@ app.add_middleware(
 )
 
 app.include_router(jobs.router)
+app.include_router(trash_router.router)
 app.include_router(projects.router)
 app.include_router(project_positions.router)
 app.include_router(tools.router)

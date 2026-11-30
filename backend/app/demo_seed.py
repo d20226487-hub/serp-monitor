@@ -116,6 +116,7 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     if project is None:
         project = Project(name=NAME)
         db.add(project)
+    project.deleted_at = None                    # asked for again: out of the trash
     project.domains, project.www_domains, project.geos = list(SITES), None, list(GEOS)
     project.keyword_clusters, project.notes = dict(CLUSTERS), NOTES
     # Nothing of the demo is ever sent: every switch of its own stays off.

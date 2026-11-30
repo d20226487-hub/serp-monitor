@@ -17,6 +17,7 @@ from .. import blocks
 from .. import proxy_checker as pc
 from ..amp_rotator import amp_periods, as_dates
 from ..db import get_db
+from ..live_projects import project_or_404
 from ..models import DomainProxyCheckLog, Project, ToolDelivery
 from ..scheduler import (
     direct_check_next_run, proxy_checker_next_run, upsert_direct_check_schedule,
@@ -69,7 +70,7 @@ def get_proxy_checker(db: Session = Depends(get_db)):
     projects = [
         {"id": p.id, "name": p.name, "mode": p.proxy_checker_mode, "time": p.proxy_checker_time,
          "effective_mode": pc.effective_mode(p.proxy_checker_mode, auto)}
-        for p in db.query(Project).order_by(Project.name).all()
+        for p in db.query(Project).filter(Project.deleted_at.is_(None)).order_by(Project.name).all()
     ]
     return {
         **pc.connection_status(), "auto_after_run": auto,
@@ -122,10 +123,7 @@ class ProjectGeosIn(BaseModel):
 
 
 def _project(db: Session, project_id: int) -> Project:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(404)
-    return project
+    return project_or_404(db, project_id)
 
 
 def _geos_state(db: Session, project: Project) -> dict:

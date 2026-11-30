@@ -13,7 +13,8 @@ import { ProjectCsvUploadsCard, SerpCsvUploadBar, SerpCsvUploadCard } from "@/co
 import { ProjectKeywordsCard } from "@/components/project-keywords";
 import type { SerpCsvUpload } from "@/lib/api";
 import { ProjectGeosCard } from "@/components/project-geos";
-import { Button, Card, Empty, ErrorNote, SectionTitle, StatTile, Switch } from "@/components/ui";
+import { Button, Callout, Card, Empty, ErrorNote, SectionTitle, StatTile, Switch } from "@/components/ui";
+import { serverMessage, saysInTrash } from "@/lib/project-trash";
 import { PositionTracking } from "@/components/position-tracking";
 import { RangePicker } from "@/components/range-picker";
 import { Icon, IconName } from "@/components/icons";
@@ -184,7 +185,7 @@ export default function ProjectPage() {
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
-    api.getProject(id).then(setProject).catch(e => setErr(e?.message ?? String(e)));
+    api.getProject(id).then(setProject).catch(e => setErr(serverMessage(e)));
     // limit covers every job a project realistically holds; the jobs list page
     // is the place for paging through hundreds.
     api.listJobs({ projectId: id, limit: 200 }).then(p => setJobs(p.items)).catch(() => {});
@@ -258,6 +259,13 @@ export default function ProjectPage() {
         : t.positions.fromRunsAvg(summary.runs, summary.rows, summary.serps)
       : null;
 
+  if (!project && err && saysInTrash(err)) {
+    return (
+      <Callout tone="warn" icon="trash" title={t.projects.trash.pageTitle}>
+        <Link href="/projects" className="underline underline-offset-2">{t.projects.trash.pageLink}</Link>
+      </Callout>
+    );
+  }
   if (!project && err) return <ErrorNote>{err}</ErrorNote>;
   if (!project) {
     return <div className="text-sm text-slate-600 dark:text-slate-400">{t.common.loading}</div>;

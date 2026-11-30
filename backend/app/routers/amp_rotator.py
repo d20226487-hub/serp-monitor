@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from .. import amp_rotator as amp
 from ..db import get_db
+from ..live_projects import live_project, project_or_404, trashed_ids
 from ..models import AmpDomain, AmpEndpoint, Project
 from ..scheduler import amp_rotator_next_run, remove_amp_rotator_schedule, upsert_amp_rotator_schedule
 
@@ -69,7 +70,8 @@ def _endpoint(e: AmpEndpoint, names: dict[int, str], counts: dict[int, int]) -> 
 
 
 def _endpoints(db: Session, project_id: int | None = None) -> list[dict]:
-    q = db.query(AmpEndpoint)
+    # Those of a project in the trash are paused, and hidden with it.
+    q = db.query(AmpEndpoint).filter(AmpEndpoint.project_id.notin_(trashed_ids(db)))
     if project_id is not None:
         q = q.filter(AmpEndpoint.project_id == project_id)
     rows = q.order_by(AmpEndpoint.project_id, AmpEndpoint.id).all()
@@ -86,7 +88,7 @@ def _state(db: Session) -> dict:
 
 def _get_endpoint(db: Session, endpoint_id: int) -> AmpEndpoint:
     endpoint = db.get(AmpEndpoint, endpoint_id)
-    if endpoint is None:
+    if endpoint is None or live_project(db, endpoint.project_id) is None:
         raise HTTPException(404)
     return endpoint
 
@@ -125,7 +127,7 @@ def clear_credentials(db: Session = Depends(get_db)):
 
 @router.post("/settings/tools/amp-rotator/endpoints")
 def add_endpoint(payload: EndpointIn, db: Session = Depends(get_db)):
-    if db.get(Project, payload.project_id) is None:
+    if live_project(db, payload.project_id) is None:
         raise HTTPException(404, "No such project")
     url, time = _url(payload.url), _time(payload.time)
     _no_twin(db, payload.project_id, url)
@@ -140,7 +142,7 @@ def add_endpoint(payload: EndpointIn, db: Session = Depends(get_db)):
 def edit_endpoint(endpoint_id: int, payload: EndpointPatch, db: Session = Depends(get_db)):
     endpoint = _get_endpoint(db, endpoint_id)
     project_id = payload.project_id if payload.project_id is not None else endpoint.project_id
-    if db.get(Project, project_id) is None:
+    if live_project(db, project_id) is None:
         raise HTTPException(404, "No such project")
     url = _url(payload.url) if payload.url is not None else endpoint.url
     _no_twin(db, project_id, url, but=endpoint.id)
@@ -198,8 +200,7 @@ def fetch_endpoint(endpoint_id: int, db: Session = Depends(get_db)):
 # --- a project's page --------------------------------------------------------
 
 def _project_amp(db: Session, project_id: int) -> dict:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(404)
+    project_or_404(db, project_id)
     endpoints = _endpoints(db, project_id)
     hosts = {e["id"]: amp.clean_host(e["url"]) or e["url"] for e in endpoints}
     rows = (db.query(AmpDomain).filter(AmpDomain.project_id == project_id)
@@ -222,8 +223,7 @@ def project_amp_domains(project_id: int, db: Session = Depends(get_db)):
 
 @router.post("/projects/{project_id}/amp-domains/refresh")
 def refresh_project_amp_domains(project_id: int, db: Session = Depends(get_db)):
-    if db.get(Project, project_id) is None:
-        raise HTTPException(404)
+    project_or_404(db, project_id)
     amp.refresh_project(project_id)
     db.expire_all()
     return _project_amp(db, project_id)

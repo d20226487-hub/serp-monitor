@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react";
 import { Project } from "@/lib/api";
 import { useT } from "@/lib/i18n";
+import { serverMessage } from "@/lib/project-trash";
 import { Button, inputClass } from "@/components/ui";
 import { domainsAsWritten, parseDomains } from "@/lib/domain-paste";
 
@@ -52,7 +53,7 @@ export function ProjectForm({
     } catch (err: any) {
       // A duplicate name comes back as a 409 and is the one failure a person
       // can fix from here, so it belongs on the form rather than in a toast.
-      setError(err?.message ?? String(err));
+      setError(serverMessage(err));
     }
   }
 

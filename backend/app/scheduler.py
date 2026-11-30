@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .crontab import to_apscheduler
 from .db import SessionLocal
+from .live_projects import job_in_trash, trashed_ids
 from .models import AmpEndpoint, Job, JobRun, Project
 from .proxy_checker import DIRECT_HOURS, daily_send, direct_check_tick, valid_time
 from .amp_rotator import daily_refresh as amp_daily_refresh
@@ -42,6 +43,11 @@ def _scheduled_callable(job_id: int) -> None:
     """Top-level (picklable) callable APScheduler invokes on tick."""
     db = SessionLocal()
     try:
+        # Its ticks were taken off when its project went to the trash; one
+        # that was already on its way must not start a paid scan either.
+        if job_in_trash(db, db.get(Job, job_id)):
+            log.info("job %s not run: its project is in the trash", job_id)
+            return
         run = create_run(db, job_id, triggered_by="schedule")
         run_id = run.id
     finally:
@@ -63,7 +69,9 @@ def validate_cron(expr: str) -> None:
 def upsert_schedule(job: Job) -> None:
     sched = get_scheduler()
     ap_id = _ap_id(job.id)
-    if not (job.cron and job.schedule_enabled):
+    # A job whose project is in the trash has no tick, whatever it is set to.
+    paused = job.project is not None and job.project.deleted_at is not None
+    if paused or not (job.cron and job.schedule_enabled):
         try:
             sched.remove_job(ap_id)
         except Exception:
@@ -118,7 +126,8 @@ def upsert_proxy_checker_schedule(project: Project) -> None:
     cron here); any other mode has none."""
     sched = get_scheduler()
     ap_id = _tool_ap_id(project.id)
-    if project.proxy_checker_mode != "daily" or not valid_time(project.proxy_checker_time):
+    if (project.deleted_at is not None or project.proxy_checker_mode != "daily"
+            or not valid_time(project.proxy_checker_time)):
         try:
             sched.remove_job(ap_id)
         except Exception:
@@ -159,7 +168,8 @@ def upsert_direct_check_schedule(project: Project) -> None:
     after every restart, which re-adds the tick. Otherwise it has none."""
     sched = get_scheduler()
     ap_id = _direct_ap_id(project.id)
-    if not project.direct_check_enabled or project.direct_check_hours not in DIRECT_HOURS:
+    if (project.deleted_at is not None or not project.direct_check_enabled
+            or project.direct_check_hours not in DIRECT_HOURS):
         try:
             sched.remove_job(ap_id)
         except Exception:
@@ -186,7 +196,8 @@ def direct_check_next_run(project_id: int) -> str | None:
 
 
 def remove_project_schedules(project_id: int) -> None:
-    """A deleted project's ticks: its daily send and its checks without a SERP."""
+    """The ticks of a project in the trash, or deleted: its daily send and its
+    checks without a SERP."""
     for ap_id in (_tool_ap_id(project_id), _direct_ap_id(project_id)):
         try:
             get_scheduler().remove_job(ap_id)
@@ -195,10 +206,11 @@ def remove_project_schedules(project_id: int) -> None:
 
 
 def prune_project_schedules(db: Session) -> int:
-    """Take off the scheduler every project tick whose project is gone (the
-    job store is the database, so one left behind outlives a restart). Call
-    AFTER the scheduler has started, like prune_amp_rotator_schedules."""
-    ids = [p for (p,) in db.query(Project.id).all()]
+    """Take off the scheduler every project tick whose project is gone or in
+    the trash (the job store is the database, so one left behind outlives a
+    restart). Call AFTER the scheduler has started, like
+    prune_amp_rotator_schedules."""
+    ids = [p for (p,) in db.query(Project.id).filter(Project.deleted_at.is_(None)).all()]
     keep = {_tool_ap_id(p) for p in ids} | {_direct_ap_id(p) for p in ids}
     gone = [j.id for j in get_scheduler().get_jobs()
             if j.id.startswith(("proxy-checker-", "direct-check-")) and j.id not in keep]
@@ -248,18 +260,20 @@ def reload_tool_schedules(db: Session) -> None:
     for project in db.query(Project).all():
         upsert_proxy_checker_schedule(project)
         upsert_direct_check_schedule(project)
-    for endpoint in db.query(AmpEndpoint).all():
+    for endpoint in db.query(AmpEndpoint).filter(AmpEndpoint.project_id.notin_(trashed_ids(db))).all():
         upsert_amp_rotator_schedule(endpoint.id, amp_endpoint_time(endpoint))
 
 
 def prune_amp_rotator_schedules(db: Session) -> int:
-    """Take off the scheduler every AMP Rotator tick whose endpoint is gone.
+    """Take off the scheduler every AMP Rotator tick whose endpoint is gone, or
+    whose project is in the trash.
 
     The job store is the database, so a tick outlives a restart; one left
     behind would fire every day for nothing. Call AFTER the scheduler has
     started: before that it cannot list what the store holds.
     """
-    keep = {_amp_ap_id(e.id) for e in db.query(AmpEndpoint.id).all()}
+    keep = {_amp_ap_id(e.id) for e in db.query(AmpEndpoint.id)
+            .filter(AmpEndpoint.project_id.notin_(trashed_ids(db))).all()}
     gone = [j.id for j in get_scheduler().get_jobs() if j.id.startswith("amp-rotator-") and j.id not in keep]
     for ap_id in gone:
         try:

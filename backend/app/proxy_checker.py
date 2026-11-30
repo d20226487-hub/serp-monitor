@@ -126,6 +126,7 @@ from sqlalchemy.orm import Session
 from ._redact import redact
 from .amp_rotator import amp_hosts
 from .blocks import AMP_ENGINE
+from .live_projects import live_project
 from .app_settings import _get, _get_int, _set, _set_int
 from .db import SessionLocal
 from .models import (
@@ -530,11 +531,11 @@ def detach_project(db: Session, project_id: int) -> int:
     The database hands a deleted project's id to the next new one when it was
     the newest, and nothing here cascades (SQLite, foreign keys off) — so rows
     left under the id would become the new project's: its Blocks tab and its
-    Overview opened on a stranger's answers. Called when a project is deleted,
-    and again on the id a new project gets: a project made this moment can
-    have no history, so anything under its id is a predecessor's — left by a
-    version that did not detach, or written by a send that was still running
-    when its project was deleted.
+    Overview opened on a stranger's answers. Deleting one for good removes its
+    rows (trash.purge); this is called on the id a NEW project gets. A project
+    made this moment can have no history, so anything under its id is a
+    predecessor's: left by a version that did not clean up, or written by a
+    send that was still running when its project was deleted.
     """
     return sum(
         db.query(model).filter(model.project_id == project_id)
@@ -730,7 +731,7 @@ def after_run(run_id: int) -> None:
     try:
         run = db.get(JobRun, run_id)
         job = db.get(Job, run.job_id) if run else None
-        project = db.get(Project, job.project_id) if job and job.project_id else None
+        project = live_project(db, job.project_id) if job else None
         if project is None or effective_mode(project.proxy_checker_mode, auto_after_run()) != "after_run":
             return
         deliver(db, project, to_send(db, project, run_id=run_id), trigger="after_run", run_id=run_id)
@@ -745,7 +746,7 @@ def send_recent(project_id: int, trigger: str, *, exclusive: bool = False) -> li
     daily send and the project page's "Send now" (`exclusive`: see deliver)."""
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
+        project = live_project(db, project_id)
         if project is None:
             return []
         rows = deliver(db, project, to_send(db, project, since=recent_window()), trigger=trigger,
@@ -815,7 +816,7 @@ def direct_check(project_id: int, trigger: str = "direct", domains: list[str] | 
     `exclusive`: see deliver."""
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
+        project = live_project(db, project_id)
         if project is None:
             return []
         rows = deliver(db, project, direct_to_send(db, project, domains, geos), trigger=trigger,
@@ -833,7 +834,7 @@ def direct_check_tick(project_id: int) -> None:
     project switched off since its timer was set sends nothing."""
     db = SessionLocal()
     try:
-        project = db.get(Project, project_id)
+        project = live_project(db, project_id)
         on = project is not None and bool(project.direct_check_enabled)
     finally:
         db.close()

@@ -1,5 +1,6 @@
 import type { AmpPeriod } from "@/lib/amp-period";
 import type { OpportunityFormula } from "@/lib/opportunity";
+import type { ProjectContents } from "@/lib/project-trash";
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE || "/api";
 
@@ -355,6 +356,16 @@ export type LocationCheck = {
 
 /** A client or site being watched, and the domains that belong to it.
  *  Also the folder the jobs list groups by. */
+/** A project in the trash (backend/app/trash.py). */
+export type TrashedProject = {
+  id: number;
+  name: string;
+  deleted_at: string;
+  /** When it goes for good. */
+  expires_at: string;
+  contents: ProjectContents;
+};
+
 export type Project = {
   id: number;
   name: string;
@@ -1022,9 +1033,20 @@ export const api = {
     id: number,
     body: Partial<{ name: string; domains: string[]; notes: string | null }>,
   ) => req<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  deleteProject: (id: number) =>
+  /** What deleting a project concerns, counted: the confirmation's list. */
+  projectDeletion: (id: number) =>
+    req<{ days: number; contents: ProjectContents }>(`/projects/${id}/deletion`),
+  /** Into the trash. `confirm` is its name, as typed: the server checks it. */
+  deleteProject: (id: number, confirm: string) =>
+    req<{ ok: boolean; expires_at: string }>(
+      `/projects/${id}`, { method: "DELETE", body: JSON.stringify({ confirm }) },
+    ),
+  projectsTrash: () => req<{ days: number; projects: TrashedProject[] }>("/projects/trash"),
+  restoreProject: (id: number) => req<{ ok: boolean }>(`/projects/${id}/restore`, { method: "POST" }),
+  /** One that is in the trash, now. */
+  deleteProjectForever: (id: number, confirm: string) =>
     req<{ ok: boolean; jobs_ungrouped: number }>(
-      `/projects/${id}`, { method: "DELETE" },
+      `/projects/${id}/forever`, { method: "DELETE", body: JSON.stringify({ confirm }) },
     ),
   getJob: (id: number) => req<Job>(`/jobs/${id}`),
   createJob: (body: Partial<Job>) =>
