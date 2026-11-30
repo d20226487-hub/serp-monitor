@@ -1,6 +1,6 @@
 "use client";
 import { ReactNode, useState } from "react";
-import { AmpPeriod, ampOlderThanCheck, ampPeriodText } from "@/lib/amp-period";
+import { AmpPeriod, ampNotThatDays, ampOlderThanCheck, ampPeriodText } from "@/lib/amp-period";
 import {
   AverageHit, AverageRow, AverageSerpGroup, PositionRow, ProjectAverages, ProjectPositions, SerpGroup,
   SerpIdentity,
@@ -9,7 +9,7 @@ import { useT } from "@/lib/i18n";
 import { pagePills, Top, TOP_CHOICES } from "@/lib/position-pills";
 import { oneOf, useSessionState } from "@/lib/session-state";
 import { variantLabel } from "@/lib/browser-urls";
-import { Empty as KitEmpty, Meter, positionTone, serverTime, Tone, TONE_PILL } from "@/components/ui";
+import { Empty as KitEmpty, Meter, serverTime, Tone, TONE_PILL } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { Tip } from "@/components/tip";
 
@@ -259,8 +259,13 @@ export function PositionTable({ data }: { data: ProjectPositions }) {
 }
 
 /** Marks a result that is on an AMP domain of a project domain. */
+/** Whose a result is, and nothing else (user, 2026-11-30: "remove the
+ *  position-based coloring. Just give our main domain green and all the AMP
+ *  blue"); a competitor's is RIVAL_PILL. The position is the number itself. */
+const ourTone = (amp: boolean): Tone => (amp ? "info" : "good");
+
 const AMP_TAG =
-  "rounded bg-sky-100 px-1 py-px font-sans text-[10px] font-semibold text-sky-800 dark:bg-sky-950 dark:text-sky-300";
+  "rounded bg-sky-200/70 px-1 py-px font-sans text-[10px] font-semibold text-sky-900 dark:bg-sky-900/70 dark:text-sky-200";
 
 /** "AMP · since 13.10": an AMP domain, and when the rotator named it as its
  *  site's (user, 2026-10-14: "give the date when the domain was AMP for the
@@ -268,20 +273,21 @@ const AMP_TAG =
  *  2026-10-16: "Make the hover shorter … make bold the main domain"). */
 function AmpTag({ host, site, period, checkedAt }: {
   host: string; site: string; period: AmpPeriod | null;
-  /** When the SERP it is on was checked: a date older than that is orange. */
+  /** When the SERP it is on was checked: a date that is not that day's is orange. */
   checkedAt?: string | null;
 }) {
   const { t } = useT();
   const when = ampPeriodText(period, t.positions.ampSince, t.positions.ampBefore);
-  const older = ampOlderThanCheck(period, checkedAt);
+  const older = ampNotThatDays(period, checkedAt);
+  const why = ampOlderThanCheck(period, checkedAt) ? t.positions.ampOlder : t.positions.ampNotSwitched;
   return (
     <Tip
-      text={<>{host} — {t.positions.ampOfSite} <strong>{site}</strong>{older && <><br />{t.positions.ampOlder}</>}</>}
+      text={<>{host} — {t.positions.ampOfSite} <strong>{site}</strong>{older && <><br />{why}</>}</>}
       label={`${host} — ${t.positions.ampOfSite} ${site}`}
       className={AMP_TAG}
     >
       AMP{when && (
-        <span className={older ? "font-semibold text-orange-600 dark:text-orange-400" : "font-normal"}>
+        <span className={older ? "font-semibold text-orange-700 dark:text-orange-400" : "font-normal"}>
           {" · "}{when}
         </span>
       )}
@@ -340,7 +346,7 @@ function PageCell({ r, showRaw, top }: { r: PositionRow; showRaw: boolean; top: 
       ) : (
         <span
           key={`${p.hit.domain}-${p.position}`}
-          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${TONE_PILL[positionTone(p.position)]}`}
+          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs ${TONE_PILL[ourTone(!!p.hit.amp_of)]}`}
         >
           <a
             href={p.url ?? undefined}
@@ -676,7 +682,7 @@ function AverageKeyword({ row, first }: { row: AverageRow; first: boolean }) {
           <td className="px-3 py-2.5 text-right">
             <Tip
               text={t.positions.avgHint(h.ranked_in, h.runs)}
-              className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${TONE_PILL[positionTone(Math.round(h.avg_position))]}`}
+              className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${TONE_PILL[ourTone(!!h.amp)]}`}
             >
               {h.avg_position.toFixed(1)}
             </Tip>

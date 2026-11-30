@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ampDay, ampOlderThanCheck, ampPeriodText } from "./amp-period";
+import { ampDay, ampNotThatDays, ampOlderThanCheck, ampPeriodText } from "./amp-period";
 
 const since = (day: string) => `since ${day}`;
 
@@ -59,5 +59,27 @@ describe("ampOlderThanCheck", () => {
   it("says nothing without a period or a check time", () => {
     expect(ampOlderThanCheck(null, day(16))).toBe(false);
     expect(ampOlderThanCheck({ from: day(10), to: day(12) }, null)).toBe(false);
+  });
+});
+
+describe("ampNotThatDays", () => {
+  const day = (d: number) => `2026-10-${String(d).padStart(2, "0")}T12:00:00`;
+
+  it("is that day's when it became the AMP domain on the day of the check", () => {
+    expect(ampNotThatDays({ from: day(16), to: null }, day(16))).toBe(false);
+    expect(ampNotThatDays({ from: day(16), to: day(18) }, day(16))).toBe(false);
+  });
+
+  it("is not when it became it earlier: moved on from, or not switched", () => {
+    expect(ampNotThatDays({ from: day(10), to: day(12) }, day(16))).toBe(true);
+    expect(ampNotThatDays({ from: day(15), to: null }, day(16))).toBe(true);
+    expect(ampNotThatDays({ from: day(15), to: day(16) }, day(16))).toBe(true);
+  });
+
+  it("from a config as before, and nothing without a period or a check", () => {
+    expect(ampNotThatDays({ from: day(12), to: day(12), source: "config" }, day(12))).toBe(true);
+    expect(ampNotThatDays({ from: day(12), to: day(12), source: "config" }, day(11))).toBe(false);
+    expect(ampNotThatDays(null, day(16))).toBe(false);
+    expect(ampNotThatDays({ from: day(10), to: null }, null)).toBe(false);
   });
 });

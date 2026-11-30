@@ -59,3 +59,14 @@ export function ampOlderThanCheck(period: AmpPeriod | null | undefined, checkedA
   if (period.source === "config") return checked >= localDay(period.to ?? period.from);
   return period.to !== null && localDay(period.to) < checked;
 }
+
+/** Whether the host was not that day's AMP domain on the day of a check: it
+ *  became its site's on an earlier day — whether the rotator had moved on
+ *  (ampOlderThanCheck) or had not switched the site (user, 2026-11-30: "the
+ *  not today's AMP dates colored in orange", as on the "AMP domains today"
+ *  card). One from a config is only known to be from before a day. */
+export function ampNotThatDays(period: AmpPeriod | null | undefined, checkedAt: string | null | undefined): boolean {
+  if (!period?.from || !checkedAt) return false;
+  if (period.source === "config") return ampOlderThanCheck(period, checkedAt);
+  return localDay(period.from) < localDay(checkedAt);
+}

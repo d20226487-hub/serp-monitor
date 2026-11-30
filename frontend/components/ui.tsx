@@ -147,15 +147,6 @@ export function statusTone(status: string): Tone {
   return "neutral";  // pending, and anything a future version adds
 }
 
-/** A SERP position → colour. The three bands anyone reading a position thinks
- *  in: the top three, the rest of page one, and everything past it. */
-export function positionTone(position: number | null | undefined): Tone {
-  if (position == null) return "neutral";
-  if (position <= 3) return "good";
-  if (position <= 10) return "info";
-  return "warn";
-}
-
 /** A small dot in a tone: severity on a filter chip, a Core Web Vitals band. */
 export const TONE_DOT: Record<Tone, string> = {
   neutral: "bg-slate-400",
