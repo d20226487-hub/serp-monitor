@@ -112,6 +112,7 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     project = db.query(Project).filter(Project.name == NAME).one_or_none()
     if project is not None and not all(str(d).endswith(".example") for d in project.domains or []):
         raise SystemExit(f"{NAME!r} has domains that are not .example ones: not the demo, left alone")
+    created = project is None
     if project is None:
         project = Project(name=NAME)
         db.add(project)
@@ -121,6 +122,10 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     project.proxy_checker_mode, project.proxy_checker_geos, project.proxy_checker_time = "off", [], None
     project.direct_check_enabled, project.direct_check_domains, project.direct_check_geos = False, None, None
     db.flush()
+    if created:
+        # A new project may get a deleted one's id: what that one left is
+        # detached, not cleared below as if it were the demo's.
+        pc.detach_project(db, project.id)
 
     jobs = db.query(Job).filter(Job.project_id == project.id).all()
     job = next((j for j in jobs if j.name == JOB_NAME), None)

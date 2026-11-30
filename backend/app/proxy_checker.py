@@ -523,6 +523,26 @@ def to_send(db: Session, project: Project, *, run_id: int | None = None,
     return add_amp(keep_geos(f.by_geo, allowed), amp_of(db, project.id), carriers=f.in_google)
 
 
+def detach_project(db: Session, project_id: int) -> int:
+    """Take a project's id off its sends and answers, keeping the rows (the
+    sends stay in the log, under no project). Returns how many; not committed.
+
+    The database hands a deleted project's id to the next new one when it was
+    the newest, and nothing here cascades (SQLite, foreign keys off) — so rows
+    left under the id would become the new project's: its Blocks tab and its
+    Overview opened on a stranger's answers. Called when a project is deleted,
+    and again on the id a new project gets: a project made this moment can
+    have no history, so anything under its id is a predecessor's — left by a
+    version that did not detach, or written by a send that was still running
+    when its project was deleted.
+    """
+    return sum(
+        db.query(model).filter(model.project_id == project_id)
+        .update({model.project_id: None}, synchronize_session=False)
+        for model in (DomainProxyCheckLog, ToolDelivery)
+    )
+
+
 def recent_window() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=WINDOW_HOURS)
 

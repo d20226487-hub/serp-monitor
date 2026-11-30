@@ -23,6 +23,7 @@ from ..amp_rotator import remove_project as remove_amp_endpoints
 from ..db import get_db
 from ..models import Job, Project
 from ..providers.domain_paste import clean_domain_list, typed_with_www
+from ..proxy_checker import detach_project
 from ..scheduler import remove_amp_rotator_schedule, remove_project_schedules
 from ..schemas import ProjectCreate, ProjectOut, ProjectUpdate
 
@@ -132,6 +133,9 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
         notes=(payload.notes or None),
     )
     db.add(project)
+    db.flush()
+    # Its id may have been a deleted project's: nothing of that one comes along.
+    detach_project(db, project.id)
     db.commit()
     db.refresh(project)
     return _out(project, _Summary())
@@ -190,6 +194,9 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
     # The project's AMP Rotator endpoints go with it, for the same reason they
     # are removed by hand: nothing cascades here.
     amp_endpoint_ids = remove_amp_endpoints(db, project_id)
+    # Its sends and the proxies' answers are kept, under no project: left under
+    # the id, they would be shown as the next project's that gets it.
+    detach_project(db, project_id)
     db.delete(project)
     db.commit()
     for endpoint_id in amp_endpoint_ids:
