@@ -6,7 +6,7 @@ import logging
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -18,7 +18,7 @@ from .db import SessionLocal
 from .error_log import prune_tick as error_prune_tick
 from .live_projects import job_in_trash, trashed_ids
 from .models import AmpEndpoint, Job, JobRun, Project
-from .proxy_checker import DIRECT_HOURS, daily_send, direct_check_tick, valid_time
+from .proxy_checker import DIRECT_HOURS, daily_send, direct_check_tick, drop_old_exchanges_tick, valid_time
 from .amp_rotator import daily_refresh as amp_daily_refresh
 from .amp_rotator import endpoint_time as amp_endpoint_time
 from .tasks import create_run, run_job_sync
@@ -293,6 +293,16 @@ def schedule_error_prune() -> None:
         name="error-log-prune", replace_existing=True, misfire_grace_time=None, coalesce=True, max_instances=1,
     )
     error_prune_tick()
+
+
+def schedule_exchange_cleanup() -> None:
+    """Once a day, and soon after start-up — not during it: the first time
+    there may be much to clear. See proxy_checker.drop_old_exchanges."""
+    get_scheduler().add_job(
+        drop_old_exchanges_tick, trigger=CronTrigger(hour=3, minute=57, timezone="UTC"), id="sends-cleanup",
+        name="sends-cleanup", replace_existing=True, misfire_grace_time=None, coalesce=True, max_instances=1,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=1),
+    )
 
 
 def schedule_info(job_id: int) -> dict:

@@ -19,7 +19,7 @@ from .routers import (
 )
 from .scheduler import (
     get_scheduler, prune_amp_rotator_schedules, prune_project_schedules, reload_all_schedules,
-    reload_tool_schedules, schedule_error_prune,
+    reload_tool_schedules, schedule_error_prune, schedule_exchange_cleanup,
 )
 from .tasks import mark_orphaned_runs_failed
 from .trash import schedule_purge
@@ -275,6 +275,7 @@ async def lifespan(_: FastAPI):
     # Projects whose days in the trash are over, now and once a day.
     schedule_purge()
     schedule_error_prune()
+    schedule_exchange_cleanup()
     # DataForSEO's location list and the saved locations' Google IDs, fetched
     # in the background so the job form never waits for them.
     warm_up_locations()

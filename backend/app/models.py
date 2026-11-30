@@ -320,7 +320,7 @@ class ToolDelivery(Base):
     request: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     #: The answer as received — status line, headers, body — or, when there was
     #: no HTTP answer, the transport's error. Both NULL on rows from before
-    #: they were kept.
+    #: they were kept, and on sends older than proxy_checker.EXCHANGE_DAYS.
     response_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: How long the request took, from connecting to the end of the answer —
     #: or to the failure. NULL on rows from before it was kept.

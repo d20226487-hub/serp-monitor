@@ -120,12 +120,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterator, NamedTuple
 
 import httpx
-from sqlalchemy import or_
+from sqlalchemy import Text, cast, func, null, or_
 from sqlalchemy.orm import Session
 
 from ._redact import redact
 from .amp_rotator import amp_hosts
 from .blocks import AMP_ENGINE
+from .compact import cleared, compact_if_worth_it
 from .live_projects import live_project
 from .app_settings import _get, _get_int, _set, _set_int
 from .db import SessionLocal
@@ -542,6 +543,54 @@ def detach_project(db: Session, project_id: int) -> int:
         .update({model.project_id: None}, synchronize_session=False)
         for model in (DomainProxyCheckLog, ToolDelivery)
     )
+
+
+#: For how long a send keeps its request and raw answer (user, 2026-11-30:
+#: delete only the full request and answer after 30 days — the rest stays).
+EXCHANGE_DAYS = 30
+
+
+def drop_old_exchanges(db: Session, now: datetime | None = None, batch: int = 500) -> int:
+    """Clear the request and the raw answer — most of what the log takes up —
+    from sends older than EXCHANGE_DAYS. Everything else of them stays: when,
+    where, which domains, how it went and the start of the answer; and the
+    statuses that came back are a log of their own (DomainProxyCheckLog).
+
+    In small transactions: SQLite has one writer, and the first time there may
+    be a hundred thousand of them."""
+    cutoff = (now or datetime.now(timezone.utc).replace(tzinfo=None)) - timedelta(days=EXCHANGE_DAYS)
+    done = 0
+    while True:
+        size = func.length(func.coalesce(cast(ToolDelivery.request, Text), "")) + func.length(
+            func.coalesce(ToolDelivery.response_raw, ""))
+        rows = db.query(ToolDelivery.id, size).filter(
+            ToolDelivery.sent_at < cutoff,
+            or_(ToolDelivery.response_raw.isnot(None), ToolDelivery.request.isnot(None)),
+        ).order_by(ToolDelivery.id).limit(batch).all()
+        if not rows:
+            return done
+        ids = [i for i, _ in rows]
+        # null(), not None: a JSON column writes None as the text "null".
+        db.query(ToolDelivery).filter(ToolDelivery.id.in_(ids)).update(
+            {ToolDelivery.request: null(), ToolDelivery.response_raw: null()}, synchronize_session=False)
+        cleared(db, sum(n for _, n in rows))
+        db.commit()
+        done += len(ids)
+
+
+def drop_old_exchanges_tick() -> None:
+    """The scheduler's callable (top-level, so the job store can pickle it)."""
+    db = SessionLocal()
+    try:
+        n = drop_old_exchanges(db)
+        if n:
+            log.info("proxy checker: request and answer cleared from %d send(s) older than %d days", n, EXCHANGE_DAYS)
+        compact_if_worth_it(db)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("proxy checker: clearing old requests and answers failed")
+    finally:
+        db.close()
 
 
 def recent_window() -> datetime:
