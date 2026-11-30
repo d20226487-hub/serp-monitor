@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import blocks
@@ -422,6 +423,20 @@ def _with_amp_dates(db: Session, project: Project, amp_rows: list[dict]) -> None
         r["amp_period"] = as_dates(periods.get(r["domain"]))
 
 
+def _last_checks(db: Session, project: Project, domains: set[str]) -> dict[tuple[str, str], datetime]:
+    """(country, domain) → when a proxy last reported on it, in any period."""
+    out: dict[tuple[str, str], datetime] = {}
+    names = sorted(domains)
+    for i in range(0, len(names), 400):
+        for geo, domain, at in (
+            db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, func.max(DomainProxyCheckLog.checked_at))
+            .filter(DomainProxyCheckLog.project_id == project.id, DomainProxyCheckLog.domain.in_(names[i:i + 400]))
+            .group_by(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain)
+        ):
+            out[(geo, domain)] = at
+    return out
+
+
 @router.get("/projects/{project_id}/blocks")
 def project_blocks(
     project_id: int,
@@ -456,6 +471,11 @@ def project_blocks(
     for r in everything:
         r["sending"] = r["geo"] in sending
         r["last_send"] = last_send.get((r["geo"], r["domain"]))
+    # A row without an answer in the PERIOD may have one outside it: "the answer
+    # says nothing about it" would be untrue of a domain checked the day before.
+    answered = _last_checks(db, project, {r["domain"] for r in everything if not r["proxies"]})
+    for r in everything:
+        r["last_check"] = None if r["proxies"] else answered.get((r["geo"], r["domain"]))
     has_real = any(r["proxies"] for r in everything)
     if demo:
         now = datetime.now(timezone.utc).replace(tzinfo=None)

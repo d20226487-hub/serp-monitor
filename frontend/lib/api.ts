@@ -210,6 +210,8 @@ export type BlockRow = {
   sending?: boolean;
   /** The last time it was sent for this country, and how that went. */
   last_send?: { at: string; ok: boolean; status_code: number | null } | null;
+  /** On a row no proxy reported on in the period: when one last did, in any. */
+  last_check?: string | null;
   /** Its statuses come from a check without a SERP (the Blocks tab's timer
    *  or its "Check now"), so it may stand nowhere. */
   direct?: boolean;

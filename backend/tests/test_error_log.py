@@ -349,7 +349,8 @@ def test_nothing_older_than_is_kept_is_listed_and_runs_and_sends_are_not_deleted
     assert (db.query(JobRun).count(), db.query(ToolDelivery).count()) == before
 
 
-def test_marks_leave_too_but_never_while_one_may_still_hide_something(db):
+def test_marks_leave_too_but_never_while_one_may_still_hide_something(db, monkeypatch):
+    monkeypatch.setattr(error_log, "_now", lambda: NOW)          # set_retention prunes by the clock
     longest = max(error_log.RETENTION_OPTIONS)
     db.add(ErrorDismissal(key="run:aa", dismissed_at=NOW - timedelta(days=longest, seconds=1)))
     db.add(ErrorDismissal(key="run:bb", dismissed_at=NOW - timedelta(days=longest) + timedelta(seconds=1)))

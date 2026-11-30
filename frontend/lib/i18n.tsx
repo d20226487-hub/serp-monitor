@@ -1231,6 +1231,7 @@ melbet	kz	34	20,000	0.45`,
       reason: {
         geoOff: "this GEO is switched off for sending",
         neverSent: "not sent to the Proxy Checker yet",
+        otherTime: (when: string) => `last checked ${when}, not in this period`,
         refused: (when: string, code: number | null) =>
           (code ? `sent ${when}, refused · HTTP ${code}` : `sent ${when}, no answer`),
         notRead: (when: string) => `sent ${when}, the answer says nothing about it`,
@@ -2944,6 +2945,7 @@ melbet	kz	34	20 000	0,45`,
       reason: {
         geoOff: "этот GEO выключен для отправки",
         neverSent: "ещё не отправлялся в Proxy Checker",
+        otherTime: (when: string) => `проверен ${when}, за выбранный период — нет`,
         refused: (when: string, code: number | null) =>
           (code ? `отправлен ${when}, отклонено · HTTP ${code}` : `отправлен ${when}, ответа нет`),
         notRead: (when: string) => `отправлен ${when}, в ответе о нём ничего нет`,

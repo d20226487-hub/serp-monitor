@@ -7,6 +7,7 @@ import { Icon } from "@/components/icons";
 import { Tip } from "@/components/tip";
 import { ampPeriodText } from "@/lib/amp-period";
 import { byEngine, byGeo, elsewhere } from "@/lib/engine-groups";
+import { whyUnchecked } from "@/lib/unchecked";
 import { RANGE_PRESETS, RangePreset, customRange, rangeFor, toInputValue, toQuery } from "@/lib/date-range";
 import { isDateInput, isText, oneOf, useSessionState } from "@/lib/session-state";
 
@@ -258,13 +259,12 @@ export function ProjectBlocksCard({ projectId, reloadKey = 0 }: {
       return r.direct ? `${x.checked(shortTime(r.checked_at))} · ${x.direct}` : x.checked(shortTime(r.checked_at));
     }
     if (data!.demo) return x.unchecked;
-    const why = !r.sending
-      ? x.reason.geoOff
-      : !r.last_send
-        ? x.reason.neverSent
-        : r.last_send.ok
-          ? x.reason.notRead(shortTime(r.last_send.at))
-          : x.reason.refused(shortTime(r.last_send.at), r.last_send.status_code);
+    const u = whyUnchecked(r);
+    if (u.why === "otherTime") return x.reason.otherTime(shortTime(u.at));
+    const why = u.why === "geoOff" ? x.reason.geoOff
+      : u.why === "neverSent" ? x.reason.neverSent
+        : u.why === "notRead" ? x.reason.notRead(shortTime(u.at))
+          : x.reason.refused(shortTime(u.at), u.code);
     return `${x.unchecked}: ${why}`;
   }
 
