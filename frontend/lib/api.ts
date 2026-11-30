@@ -1034,8 +1034,12 @@ export const api = {
     id: number,
     body: Partial<{ name: string; domains: string[]; notes: string | null }>,
   ) => req<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  /** The Errors page: kinds of error of the last `days` (0: all there is). */
-  listErrors: (days: number) => req<{ groups: ErrorGroup[]; retention_days: number }>(`/errors?days=${days}`),
+  /** The Errors page: kinds of error of the last `days`. */
+  listErrors: (days: number) =>
+    req<{ groups: ErrorGroup[]; retention_days: number; retention_options: number[] }>(`/errors?days=${days}`),
+  /** How long errors are kept; shortening it deletes the server's older ones. */
+  setErrorRetention: (days: number) =>
+    req<{ retention_days: number }>("/errors/retention", { method: "PUT", body: JSON.stringify({ days }) }),
   /** How many are open, for the header. */
   errorsSummary: () => req<{ days: number; open: number }>("/errors/summary"),
   serverError: (fingerprint: string) => req<ErrorDetail>(`/errors/server/${fingerprint}`),

@@ -4,8 +4,8 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { downloadCsv } from "@/lib/analysis-csv";
 import {
-  asText, ERROR_PERIODS, ERROR_SOURCES, ERROR_STATUSES, ErrorDetail, ErrorFilter, ErrorGroup, ErrorSource,
-  matches, matchesButSource, plainCell, where,
+  asText, ERROR_SOURCES, ERROR_STATUSES, ErrorDetail, ErrorFilter, ErrorGroup, ErrorSource,
+  matches, matchesButSource, periods, plainCell, where,
 } from "@/lib/error-list";
 import { useT } from "@/lib/i18n";
 import { serverMessage } from "@/lib/project-trash";
@@ -27,12 +27,12 @@ import { Icon, type IconName } from "@/components/icons";
 const SOURCE_ICON: Record<ErrorSource, IconName> = { run: "search", send: "shield", amp: "refresh", server: "code" };
 const PAGE = 50;
 const REFRESH_MS = 60_000;
-const PERIOD_KEYS = ERROR_PERIODS.map(String) as string[];
+const isDays = (v: unknown): v is number => typeof v === "number" && v >= 1 && v <= 90;
 
 export default function ErrorsPage() {
   const { t, lang } = useT();
   const x = t.errors;
-  const [days, setDays] = useSessionState<string>("serp-monitor:errors:days", "7", oneOf(PERIOD_KEYS));
+  const [picked, setDays] = useSessionState<number>("serp-monitor:errors:period", 7, isDays);
   const [status, setStatus] = useSessionState<ErrorFilter["status"]>("serp-monitor:errors:status", "open", oneOf(ERROR_STATUSES));
   const [source, setSource] = useSessionState<ErrorFilter["source"]>(
     "serp-monitor:errors:source", "all", oneOf(["all", ...ERROR_SOURCES] as const));
@@ -40,6 +40,8 @@ export default function ErrorsPage() {
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState<ErrorGroup[] | null>(null);
   const [retention, setRetention] = useState(30);
+  const [options, setOptions] = useState<number[]>([]);
+  const days = Math.min(picked, retention);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -48,9 +50,10 @@ export default function ErrorsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const got = await api.listErrors(Number(days));
+      const got = await api.listErrors(days);
       setGroups(got.groups);
       setRetention(got.retention_days);
+      setOptions(got.retention_options);
       setErr(null);
     } catch (e) {
       setErr(serverMessage(e));
@@ -61,11 +64,9 @@ export default function ErrorsPage() {
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
-    // Not over all time: that reads every failed send there has been.
-    if (days === "0") return;
     const timer = setInterval(() => { if (document.visibilityState === "visible") load(); }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [load, days]);
+  }, [load]);
 
   const filter: ErrorFilter = useMemo(() => ({ status, warnings, source, query }), [status, warnings, source, query]);
   useEffect(() => { setLimit(PAGE); }, [filter, days]);
@@ -92,6 +93,19 @@ export default function ErrorsPage() {
       await load();
       // The header's count.
       window.dispatchEvent(new Event("serp-monitor:errors"));
+    } catch (e) {
+      setErr(serverMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function keep(next: number) {
+    if (next < retention && !window.confirm(x.keepConfirm(next))) return;
+    setBusy(true);
+    try {
+      setRetention((await api.setErrorRetention(next)).retention_days);
+      await load();
     } catch (e) {
       setErr(serverMessage(e));
     } finally {
@@ -131,13 +145,13 @@ export default function ErrorsPage() {
         </div>
       </div>
 
-      <p className="max-w-3xl text-sm leading-relaxed text-slate-700 dark:text-slate-300">{x.lead(retention)}</p>
+      <p className="max-w-3xl text-sm leading-relaxed text-slate-700 dark:text-slate-300">{x.lead}</p>
 
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
           <FilterGroup label={x.period}>
-            {PERIOD_KEYS.map(d => (
-              <FilterChip key={d} selected={days === d} onClick={() => setDays(d)}>{x.periods[d as keyof typeof x.periods]}</FilterChip>
+            {periods(retention).map(d => (
+              <FilterChip key={d} selected={days === d} onClick={() => setDays(d)}>{x.days(d)}</FilterChip>
             ))}
           </FilterGroup>
           <FilterGroup label={x.status}>
@@ -165,6 +179,17 @@ export default function ErrorsPage() {
             <Switch checked={warnings} onChange={setWarnings} label={x.showWarnings} />
             {x.showWarnings}
             {hiddenWarnings > 0 && <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">{hiddenWarnings}</span>}
+          </label>
+          <label className="ml-auto inline-flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400" title={x.keepHint}>
+            {x.keep}
+            <select
+              value={retention}
+              disabled={busy || options.length === 0}
+              onChange={e => keep(Number(e.target.value))}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            >
+              {(options.length ? options : [retention]).map(d => <option key={d} value={d}>{x.days(d)}</option>)}
+            </select>
           </label>
         </div>
       </div>
@@ -264,7 +289,7 @@ function ErrorRow({ g, busy, onMark }: { g: ErrorGroup; busy: boolean; onMark: (
             type="button"
             onClick={() => setOpen(o => !o)}
             aria-expanded={open}
-            className={`block w-full break-words text-left text-sm font-medium text-slate-900 hover:underline dark:text-slate-100 ${open ? "" : "line-clamp-2"}`}
+            className={`w-full break-words text-left text-sm font-medium text-slate-900 hover:underline dark:text-slate-100 ${open ? "block" : "line-clamp-2"}`}
           >
             {head}
           </button>

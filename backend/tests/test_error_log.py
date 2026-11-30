@@ -286,18 +286,77 @@ def test_stopping_writes_what_is_waiting_and_takes_the_handlers_off(Session):
     assert [list(logging.getLogger(n).handlers) for n in ("app", "")] == before
 
 
+def add_group(db, n, at):
+    db.add(ErrorGroup(fingerprint=f"{n:040x}", source="log", level="error", logger="app", message=str(n),
+                      count=1, first_at=at, last_at=at))
+
+
 def test_a_month_old_leaves_and_so_does_what_is_beyond_the_limit(db, monkeypatch):
     def group(n, at):
-        db.add(ErrorGroup(fingerprint=f"{n:040x}", source="log", level="error", logger="app", message=str(n),
-                          count=1, first_at=at, last_at=at))
+        add_group(db, n, at)
     group(1, NOW - timedelta(days=30, seconds=1))
+    group(7, NOW - timedelta(days=30) + timedelta(seconds=1))       # not a second early
     for n in range(2, 7):
         group(n, NOW - timedelta(hours=n))
     db.commit()
     assert error_log.prune(db, NOW) == 1
+    assert db.query(ErrorGroup).filter(ErrorGroup.message == "7").delete() == 1
+    db.commit()
     monkeypatch.setattr(error_log, "MAX_GROUPS", 3)
     assert error_log.prune(db, NOW) == 2
     assert [g.message for g in db.query(ErrorGroup).order_by(ErrorGroup.last_at.desc())] == ["2", "3", "4"]
+
+
+def test_a_flood_of_kinds_is_bounded_while_it_is_written(Session, monkeypatch):
+    """Not only by the daily prune."""
+    monkeypatch.setattr(error_log, "MAX_GROUPS", 5)
+    monkeypatch.setattr(error_log, "_SLACK", 2)
+    with Session() as s:
+        for n in range(40):
+            error_log.write(s, [error_log.Captured(NOW + timedelta(minutes=n), "log", "error", "app", f"kind {n}", "", {}, f"{n:040x}")])
+            assert s.query(ErrorGroup).count() <= 7
+        assert s.query(ErrorGroup).order_by(ErrorGroup.last_at.desc()).first().message == "kind 39"
+
+
+def test_how_long_it_is_kept_is_chosen_and_shortening_it_deletes_now(api, db, monkeypatch):
+    monkeypatch.setattr(error_log, "_now", lambda: NOW)
+    for n, days in enumerate((1, 10, 20, 29), start=1):
+        add_group(db, n, NOW - timedelta(days=days))
+    db.commit()
+    got = api.get("/errors?days=0").json()
+    assert (got["retention_days"], got["retention_options"], len(got["groups"])) == (30, [7, 15, 30, 90], 4)
+    assert api.put("/errors/retention", json={"days": 15}).json() == {"retention_days": 15}
+    assert [g.message for g in db.query(ErrorGroup).order_by(ErrorGroup.id)] == ["1", "2"]
+    assert api.get("/errors").json()["retention_days"] == 15
+    assert error_log.prune(db, NOW + timedelta(days=6)) == 1        # and from then on
+    for bad in (0, 14, 3650, -1):
+        assert api.put("/errors/retention", json={"days": bad}).status_code == 400
+    db.get(AppSetting, error_log.KEY_RETENTION).value = "nonsense"
+    db.commit()
+    assert api.get("/errors").json()["retention_days"] == 30
+
+
+def test_nothing_older_than_is_kept_is_listed_and_runs_and_sends_are_not_deleted(api, db, world, monkeypatch):
+    monkeypatch.setattr(error_log, "_now", lambda: NOW)
+    before = (db.query(JobRun).count(), db.query(ToolDelivery).count())
+    db.query(JobRun).update({JobRun.finished_at: NOW - timedelta(days=8)}, synchronize_session=False)
+    db.query(ToolDelivery).update({ToolDelivery.sent_at: NOW - timedelta(days=8)}, synchronize_session=False)
+    db.commit()
+    assert {"run", "send"} <= set(by_source(api, days=0))
+    api.put("/errors/retention", json={"days": 7})
+    for days in (0, 7, 3650):
+        assert not {"run", "send"} & set(by_source(api, days=days))
+    assert (db.query(JobRun).count(), db.query(ToolDelivery).count()) == before
+
+
+def test_marks_leave_too_but_never_while_one_may_still_hide_something(db):
+    longest = max(error_log.RETENTION_OPTIONS)
+    db.add(ErrorDismissal(key="run:aa", dismissed_at=NOW - timedelta(days=longest, seconds=1)))
+    db.add(ErrorDismissal(key="run:bb", dismissed_at=NOW - timedelta(days=longest) + timedelta(seconds=1)))
+    db.commit()
+    error_log.set_retention(db, 7)               # however short it is now
+    error_log.prune(db, NOW)
+    assert [d.key for d in db.query(ErrorDismissal)] == ["run:bb"]
 
 
 # --- the page ---------------------------------------------------------------------------------

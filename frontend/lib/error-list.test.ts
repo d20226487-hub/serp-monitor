@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asText, ErrorFilter, ErrorGroup, matches, matchesButSource, plainCell, where } from "@/lib/error-list";
+import { asText, ErrorFilter, ErrorGroup, matches, matchesButSource, periods, plainCell, where } from "@/lib/error-list";
 
 const group = (over: Partial<ErrorGroup> = {}): ErrorGroup => ({
   key: "run:1", source: "run", level: "error", message: "timeout", count: 5,
@@ -32,6 +32,12 @@ describe("matches", () => {
     for (const q of ["TIMEOUT", "acm", "night", "403", "kz", " "]) expect(matches(g, filter({ query: q }))).toBe(true);
     expect(matches(g, filter({ query: "absent" }))).toBe(false);
     expect(matches(group(), filter({ query: "null" }))).toBe(false);
+  });
+});
+
+describe("periods", () => {
+  it("go as far back as errors are kept", () => {
+    expect([7, 15, 30, 90].map(periods)).toEqual([[1, 7], [1, 7, 15], [1, 7, 15, 30], [1, 7, 15, 30, 90]]);
   });
 });
 

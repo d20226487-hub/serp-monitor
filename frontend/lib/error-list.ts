@@ -39,8 +39,10 @@ export type ErrorDetail = {
 export const ERROR_STATUSES = ["open", "dismissed", "all"] as const;
 export type ErrorStatus = (typeof ERROR_STATUSES)[number];
 
-/** Days back; 0 is all there is. */
-export const ERROR_PERIODS = [1, 7, 30, 0] as const;
+/** Days back, as far as errors are kept: the last one is all there is. */
+export function periods(kept: number): number[] {
+  return [...[1, 7, 15, 30].filter(d => d < kept), kept];
+}
 
 export type ErrorFilter = { status: ErrorStatus; warnings: boolean; source: ErrorSource | "all"; query: string };
 

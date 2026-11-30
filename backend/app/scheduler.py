@@ -285,11 +285,14 @@ def prune_amp_rotator_schedules(db: Session) -> int:
 
 
 def schedule_error_prune() -> None:
-    """Once a day: errors not seen for a month leave the Errors page."""
+    """The error log's rotation (error_log.prune): once a day, and at start-up
+    for an app that is never up at that hour. Call AFTER the scheduler has
+    started."""
     get_scheduler().add_job(
         error_prune_tick, trigger=CronTrigger(hour=3, minute=37, timezone="UTC"), id="error-log-prune",
         name="error-log-prune", replace_existing=True, misfire_grace_time=None, coalesce=True, max_instances=1,
     )
+    error_prune_tick()
 
 
 def schedule_info(job_id: int) -> dict:

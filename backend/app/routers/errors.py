@@ -13,7 +13,9 @@ refused sends — with how many there were, the first time and the last. Marked
 as dealt with, a row is away until the error happens AGAIN: what is kept is
 when it was marked, and a later occurrence brings it back.
 
-What is in the trash (../trash.py) is not listed.
+What is in the trash (../trash.py) is not listed, nor what last happened longer
+ago than errors are kept (error_log.retention): the list has an end too. Runs
+and sends that old are only not listed here — they are not this page's to delete.
 """
 from __future__ import annotations
 
@@ -28,7 +30,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..error_log import RETENTION_DAYS, clean, known_secrets, normalised
+from ..error_log import (
+    RETENTION_OPTIONS, clean, known_secrets, normalised, retention, set_retention,
+)
 from ..live_projects import trashed_ids
 from ..models import AmpEndpoint, ErrorDismissal, ErrorGroup, Job, JobRun, Project, ToolDelivery
 
@@ -66,23 +70,20 @@ def _merge(groups: dict[str, dict], key: str, at: datetime, first: datetime, cou
         g.update(row, **kept, last_at=at)
 
 
-def _server(db: Session, since: datetime | None, out: dict[str, dict]) -> None:
-    q = db.query(ErrorGroup)
-    if since is not None:
-        q = q.filter(ErrorGroup.last_at >= since)
+def _server(db: Session, since: datetime, out: dict[str, dict]) -> None:
+    q = db.query(ErrorGroup).filter(ErrorGroup.last_at >= since)
     for g in q.order_by(ErrorGroup.last_at.desc()).limit(_CAP):
         _merge(out, f"server:{g.fingerprint}", g.last_at, g.first_at, g.count, {
             "source": "server", "level": g.level, "message": g.message, "logger": g.logger,
             "request": g.source == "request"})
 
 
-def _runs(db: Session, since: datetime | None, hidden: list[int], names: dict, out: dict[str, dict]) -> None:
+def _runs(db: Session, since: datetime, hidden: list[int], names: dict, out: dict[str, dict]) -> None:
     at = func.coalesce(JobRun.finished_at, JobRun.started_at)
     q = (db.query(JobRun.id, JobRun.status, JobRun.error, at, Job.id, Job.name, Job.project_id, JobRun.provider)
          .join(Job, Job.id == JobRun.job_id)
-         .filter(JobRun.error.isnot(None), JobRun.error != "", JobRun.status.notin_(["pending", "running"])))
-    if since is not None:
-        q = q.filter(at >= since)
+         .filter(JobRun.error.isnot(None), JobRun.error != "", JobRun.status.notin_(["pending", "running"]),
+                 at >= since))
     for run_id, status, error, when, job_id, job, project_id, provider in q.order_by(at.desc()).limit(_CAP):
         when = _naive(when)
         if project_id in hidden or when is None:
@@ -93,7 +94,7 @@ def _runs(db: Session, since: datetime | None, hidden: list[int], names: dict, o
             "provider": provider})
 
 
-def _sends(db: Session, since: datetime | None, hidden: list[int], names: dict, out: dict[str, dict]) -> None:
+def _sends(db: Session, since: datetime, hidden: list[int], names: dict, out: dict[str, dict]) -> None:
     # Grouped by the database: one refused connection is a thousand rows.
     excerpt = func.substr(func.coalesce(ToolDelivery.response, ""), 1, 400)
     q = (db.query(ToolDelivery.project_id, ToolDelivery.status_code, excerpt, func.count(),
@@ -101,9 +102,7 @@ def _sends(db: Session, since: datetime | None, hidden: list[int], names: dict, 
                   func.group_concat(ToolDelivery.geo.distinct()))
          # Not by tool (there is one): SQLite would take that index, and read
          # every send there is, over the one of failed sends (main.py).
-         .filter(ToolDelivery.ok.is_(False)))
-    if since is not None:
-        q = q.filter(ToolDelivery.sent_at >= since)
+         .filter(ToolDelivery.ok.is_(False), ToolDelivery.sent_at >= since))
     q = q.group_by(ToolDelivery.project_id, ToolDelivery.status_code, excerpt)
     geos: dict[str, set[str]] = {}
     for project_id, code, text, n, first, last, where in q.order_by(func.max(ToolDelivery.sent_at).desc()).limit(_CAP):
@@ -118,10 +117,10 @@ def _sends(db: Session, since: datetime | None, hidden: list[int], names: dict, 
         out[key]["geos"] = sorted(g for g in found if g)
 
 
-def _amp(db: Session, since: datetime | None, hidden: list[int], names: dict, out: dict[str, dict]) -> None:
+def _amp(db: Session, since: datetime, hidden: list[int], names: dict, out: dict[str, dict]) -> None:
     for e in db.query(AmpEndpoint).filter(AmpEndpoint.ok.is_(False)).all():
         at, host = _naive(e.fetched_at), urlsplit(e.url).hostname or ""
-        if at is None or e.project_id in hidden or (since is not None and at < since):
+        if at is None or e.project_id in hidden or at < since:
             continue
         # A name that can never resolve (RFC 6761) is the demo's own rotator:
         # its failing is part of the demo.
@@ -132,11 +131,12 @@ def _amp(db: Session, since: datetime | None, hidden: list[int], names: dict, ou
             "rotator": host or e.url, "project_id": e.project_id, "project": names.get(e.project_id)})
 
 
-def gather(db: Session, days: int | None, now: datetime | None = None) -> list[dict]:
-    """Every group with an occurrence in the last `days` (None: all there is),
-    the latest first, each saying when it was marked as dealt with — if it has
-    not happened since."""
-    since = (now or _now()) - timedelta(days=days) if days else None
+def gather(db: Session, days: int | None) -> list[dict]:
+    """Every group with an occurrence in the last `days` (None: as far back as
+    errors are kept, which is the most), the latest first, each saying when it
+    was marked as dealt with — if it has not happened since."""
+    kept = retention(db)
+    since = _now() - timedelta(days=min(days or kept, kept))
     hidden, names = trashed_ids(db), dict(db.query(Project.id, Project.name).all())
     groups: dict[str, dict] = {}
     _server(db, since, groups)
@@ -154,8 +154,25 @@ def gather(db: Session, days: int | None, now: datetime | None = None) -> list[d
 
 
 @router.get("")
-def list_errors(days: int = Query(7, ge=0, le=3650, description="0 = all there is"), db: Session = Depends(get_db)):
-    return {"groups": gather(db, days or None), "retention_days": RETENTION_DAYS}
+def list_errors(days: int = Query(7, ge=0, le=3650, description="0 = as far back as errors are kept"),
+                db: Session = Depends(get_db)):
+    return {"groups": gather(db, days or None), "retention_days": retention(db),
+            "retention_options": RETENTION_OPTIONS}
+
+
+class RetentionIn(BaseModel):
+    days: int
+
+
+@router.put("/retention")
+def put_retention(payload: RetentionIn, db: Session = Depends(get_db)):
+    """For how long errors are kept. Shortening it deletes the server's errors
+    older than that now."""
+    try:
+        set_retention(db, payload.days)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"retention_days": retention(db)}
 
 
 @router.get("/summary")

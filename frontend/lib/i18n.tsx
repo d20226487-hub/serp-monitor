@@ -62,13 +62,16 @@ const messagesEn = {
   errors: {
     title: "Errors",
     navHint: (n: number, days: number) => `${n} open in the last ${days} days`,
-    lead: (days: number) =>
-      `Everything that went wrong: failed checks, refused sends to the Proxy Checker, AMP Rotators that did not answer, and the server's own errors. Repeats of one error are one row with a count. \u201cDealt with\u201d takes a row away until it happens again. The server's errors are kept ${days} days after they last happened; saved keys, passwords and tokens are removed from the text.`,
+    lead:
+      "Everything that went wrong: failed checks, refused sends to the Proxy Checker, AMP Rotators that did not answer, and the server's own errors. Repeats of one error are one row with a count. \u201cDealt with\u201d takes a row away until it happens again. Saved keys, passwords and tokens are removed from the text.",
+    keep: "Keep errors",
+    keepHint: "Counted from the last time an error happened. After that the server's errors are deleted, and runs and sends that old are no longer listed here; they themselves are not deleted.",
+    keepConfirm: (n: number) => `Delete the server's errors that last happened more than ${n} days ago? This cannot be undone. Runs and sends are not deleted.`,
     refresh: "Refresh",
     allDone: (n: number) => (n > 0 ? `Mark all shown (${n})` : "Mark all shown"),
     allDoneConfirm: (n: number) => `Mark ${n} ${n === 1 ? "error" : "errors"} as dealt with? Each comes back if it happens again.`,
     period: "Period",
-    periods: { "1": "24 hours", "7": "7 days", "30": "30 days", "0": "All" },
+    days: (n: number) => (n === 1 ? "24 hours" : `${n} days`),
     status: "Status",
     statuses: { open: "Open", dismissed: "Dealt with", all: "All" },
     source: "Source",
@@ -1749,14 +1752,17 @@ const messagesRu: Messages = {
   errors: {
     title: "Ошибки",
     navHint: (n: number, days: number) => `Открытых за ${days} ${pluralRu(days, ["день", "дня", "дней"])}: ${n}`,
-    lead: (days: number) =>
-      `Всё, что пошло не так: неудачные проверки, отказы Proxy Checker, не ответившие AMP-ротаторы и ошибки самого сервера. Повторы одной ошибки — одна строка со счётчиком. «Разобрано» убирает строку, пока ошибка не случится снова. Ошибки сервера хранятся ${days} ${pluralRu(days, ["день", "дня", "дней"])} с последнего раза; сохранённые ключи, пароли и токены из текста убраны.`,
+    lead:
+      "Всё, что пошло не так: неудачные проверки, отказы Proxy Checker, не ответившие AMP-ротаторы и ошибки самого сервера. Повторы одной ошибки — одна строка со счётчиком. «Разобрано» убирает строку, пока ошибка не случится снова. Сохранённые ключи, пароли и токены из текста убраны.",
+    keep: "Хранить ошибки",
+    keepHint: "Считается с последнего случая. После этого ошибки сервера удаляются, а прогоны и отправки такой давности здесь больше не показываются; сами они не удаляются.",
+    keepConfirm: (n: number) => `Удалить ошибки сервера, которые не повторялись больше ${n} ${pluralRu(n, ["дня", "дней", "дней"])}? Вернуть их будет нельзя. Прогоны и отправки не удаляются.`,
     refresh: "Обновить",
     allDone: (n: number) => (n > 0 ? `Разобрать все показанные (${n})` : "Разобрать все показанные"),
     allDoneConfirm: (n: number) =>
       `Отметить разобранными: ${n}? Каждая вернётся, если случится снова.`,
     period: "Период",
-    periods: { "1": "24 часа", "7": "7 дней", "30": "30 дней", "0": "Всё время" },
+    days: (n: number) => (n === 1 ? "24 часа" : `${n} ${pluralRu(n, ["день", "дня", "дней"])}`),
     status: "Статус",
     statuses: { open: "Открытые", dismissed: "Разобранные", all: "Все" },
     source: "Источник",

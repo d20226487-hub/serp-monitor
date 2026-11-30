@@ -41,11 +41,19 @@ from sqlalchemy.exc import OperationalError
 from ._redact import redact
 from .config import settings
 from .db import SessionLocal
-from .models import AppSetting, ErrorGroup
+from .models import AppSetting, ErrorDismissal, ErrorGroup
 
-RETENTION_DAYS = 30
-#: However many kinds of error there are, the newest this many are kept.
-MAX_GROUPS = 1000
+#: Nothing here accumulates (user, 2026-11-30: "we need some rotation of the
+#: error log"): a kind goes this many days after it last happened — chosen on
+#: the Errors page, and as far back as that page looks at all —
+RETENTION_OPTIONS = (7, 15, 30, 90)
+DEFAULT_RETENTION = 30
+KEY_RETENTION = "error_log_retention_days"
+#: — and however many kinds there are, only the newest this many are kept, at
+#: some 50 KB each at the very most. Held while writing too, with some slack,
+#: so that a flood between two daily prunes is bounded as well.
+MAX_GROUPS = 500
+_SLACK = 50
 #: Of one kind, the latest this many occurrences are kept with their own text.
 RECENT = 20
 MESSAGE_LIMIT, TRACEBACK_LIMIT = 4000, 20_000
@@ -248,6 +256,9 @@ def write(db, items: list[Captured]) -> None:
         group.traceback = clean(last.traceback, secrets)[-TRACEBACK_LIMIT:]
         group.recent = (list(group.recent or []) + entries)[-RECENT:]
     db.commit()
+    if len(have) < len(by_kind) and db.query(ErrorGroup.id).count() > MAX_GROUPS + _SLACK:
+        _trim(db)
+        db.commit()
 
 
 def _write_safely(items: list[Captured]) -> None:
@@ -334,14 +345,49 @@ def stop(timeout: float = 5.0) -> None:
 
 
 def prune(db, now: datetime | None = None) -> int:
-    """Kinds not seen for RETENTION_DAYS, and the oldest beyond MAX_GROUPS."""
-    cutoff = (now or _now()) - timedelta(days=RETENTION_DAYS)
+    """Kinds not seen for the retention, the oldest beyond MAX_GROUPS, and
+    "dealt with" marks nothing can need any more."""
+    now = now or _now()
+    cutoff = now - timedelta(days=retention(db))
     gone = db.query(ErrorGroup).filter(ErrorGroup.last_at < cutoff).delete(synchronize_session=False)
-    keep = [i for (i,) in db.query(ErrorGroup.id).order_by(ErrorGroup.last_at.desc()).limit(MAX_GROUPS)]
-    if len(keep) == MAX_GROUPS:
-        gone += db.query(ErrorGroup).filter(ErrorGroup.id.notin_(keep)).delete(synchronize_session=False)
+    gone += _trim(db)
+    # By the LONGEST retention there is: a mark hides what happened before it,
+    # and nothing older than that is listed whatever is chosen next.
+    db.query(ErrorDismissal).filter(
+        ErrorDismissal.dismissed_at < now - timedelta(days=max(RETENTION_OPTIONS))).delete(synchronize_session=False)
     db.commit()
     return gone
+
+
+def _trim(db) -> int:
+    newest = db.query(ErrorGroup.id).order_by(ErrorGroup.last_at.desc(), ErrorGroup.id.desc()).limit(MAX_GROUPS)
+    keep = [i for (i,) in newest]
+    if len(keep) < MAX_GROUPS:
+        return 0
+    return db.query(ErrorGroup).filter(ErrorGroup.id.notin_(keep)).delete(synchronize_session=False)
+
+
+def retention(db) -> int:
+    """For how many days an error is kept after it last happened."""
+    row = db.get(AppSetting, KEY_RETENTION)
+    try:
+        days = int(row.value) if row else DEFAULT_RETENTION
+    except (TypeError, ValueError):
+        return DEFAULT_RETENTION
+    return days if days in RETENTION_OPTIONS else DEFAULT_RETENTION
+
+
+def set_retention(db, days: int) -> None:
+    """Kept from now on; what is older than that goes at once."""
+    if days not in RETENTION_OPTIONS:
+        raise ValueError(f"one of {RETENTION_OPTIONS}")
+    row = db.get(AppSetting, KEY_RETENTION)
+    if row is None:
+        db.add(AppSetting(key=KEY_RETENTION, value=str(days)))
+    else:
+        row.value = str(days)
+    db.commit()
+    prune(db)
 
 
 def prune_tick() -> None:
