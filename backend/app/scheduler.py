@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .crontab import to_apscheduler
 from .db import SessionLocal
+from .error_log import prune_tick as error_prune_tick
 from .live_projects import job_in_trash, trashed_ids
 from .models import AmpEndpoint, Job, JobRun, Project
 from .proxy_checker import DIRECT_HOURS, daily_send, direct_check_tick, valid_time
@@ -281,6 +282,14 @@ def prune_amp_rotator_schedules(db: Session) -> int:
         except Exception:
             pass
     return len(gone)
+
+
+def schedule_error_prune() -> None:
+    """Once a day: errors not seen for a month leave the Errors page."""
+    get_scheduler().add_job(
+        error_prune_tick, trigger=CronTrigger(hour=3, minute=37, timezone="UTC"), id="error-log-prune",
+        name="error-log-prune", replace_existing=True, misfire_grace_time=None, coalesce=True, max_instances=1,
+    )
 
 
 def schedule_info(job_id: int) -> dict:

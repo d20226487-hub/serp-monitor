@@ -1,5 +1,6 @@
 import type { AmpPeriod } from "@/lib/amp-period";
 import type { OpportunityFormula } from "@/lib/opportunity";
+import type { ErrorDetail, ErrorGroup } from "@/lib/error-list";
 import type { ProjectContents } from "@/lib/project-trash";
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE || "/api";
@@ -1033,6 +1034,15 @@ export const api = {
     id: number,
     body: Partial<{ name: string; domains: string[]; notes: string | null }>,
   ) => req<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  /** The Errors page: kinds of error of the last `days` (0: all there is). */
+  listErrors: (days: number) => req<{ groups: ErrorGroup[]; retention_days: number }>(`/errors?days=${days}`),
+  /** How many are open, for the header. */
+  errorsSummary: () => req<{ days: number; open: number }>("/errors/summary"),
+  serverError: (fingerprint: string) => req<ErrorDetail>(`/errors/server/${fingerprint}`),
+  dismissErrors: (keys: string[]) =>
+    req<{ ok: boolean }>("/errors/dismiss", { method: "POST", body: JSON.stringify({ keys }) }),
+  restoreErrors: (keys: string[]) =>
+    req<{ ok: boolean }>("/errors/restore", { method: "POST", body: JSON.stringify({ keys }) }),
   /** What deleting a project concerns, counted: the confirmation's list. */
   projectDeletion: (id: number) =>
     req<{ days: number; contents: ProjectContents }>(`/projects/${id}/deletion`),

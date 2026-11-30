@@ -715,7 +715,8 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
                                 amp_parents={d: parents[d] for d in domains if d in parents})
             if not sent.ok:
                 log.warning("proxy checker refused %s for project %s: %s %s",
-                            geo, project.id, sent.status_code, sent.excerpt[:120])
+                            geo, project.id, sent.status_code, sent.excerpt[:120],
+                            extra={"skip_error_log": True})      # the Errors page reads the send itself
             # This request is done: saved now, not when the last one is.
             db.commit()
             progress["done"] += 1

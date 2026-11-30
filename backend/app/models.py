@@ -356,6 +356,36 @@ class DomainProxyCheckLog(Base):
     delivery_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class ErrorGroup(Base):
+    """One kind of error the app logged or a request died of, and how often
+    (see error_log.py). Written by that module's own thread only."""
+    __tablename__ = "error_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    #: What makes two occurrences the same kind.
+    fingerprint: Mapped[str] = mapped_column(String(40), unique=True)
+    source: Mapped[str] = mapped_column(String(16))          # log | request
+    level: Mapped[str] = mapped_column(String(16))           # error | warning
+    logger: Mapped[str] = mapped_column(String(120))
+    #: The latest one's text and traceback, credentials removed.
+    message: Mapped[str] = mapped_column(Text, default="")
+    traceback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    first_at: Mapped[datetime] = mapped_column(DateTime)
+    last_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    #: The latest few: [{"at", "message", "context"}], oldest first.
+    recent: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+
+class ErrorDismissal(Base):
+    """An error marked as dealt with, on the Errors page: away until it happens
+    again. By the page's own key, whichever source the error is from."""
+    __tablename__ = "error_dismissals"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    dismissed_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class AmpEndpoint(Base):
     """One AMP Rotator a project asks for today's AMP domain of each of its
     domains (see amp_rotator.py). Set in Settings → Tools Connection, by

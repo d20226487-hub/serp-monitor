@@ -1,9 +1,11 @@
 "use client";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LanguageToggle } from "@/components/language-toggle";
 import { Icon, type IconName } from "@/components/icons";
+import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 
 /**
@@ -12,16 +14,41 @@ import { useT } from "@/lib/i18n";
  * do — start a job — is a button in the header, reachable from whatever run
  * they are reading rather than only from one page.
  */
-const NAV: { href: string; key: "jobs" | "projects" | "settings" | "docs"; icon: IconName }[] = [
+const NAV: { href: string; key: "jobs" | "projects" | "errors" | "settings" | "docs"; icon: IconName }[] = [
   { href: "/", key: "jobs", icon: "list" },
   { href: "/projects", key: "projects", icon: "layers" },
+  { href: "/errors", key: "errors", icon: "alert" },
   { href: "/settings", key: "settings", icon: "sliders" },
   { href: "/docs", key: "docs", icon: "info" },
 ];
 
+/** How many kinds of error of the last week are open (the Errors page): looked
+ *  up on every page, each minute while the tab is in front, and when that page
+ *  says something was dealt with. Without an answer, no count. */
+function useOpenErrors(pathname: string): { open: number; days: number } {
+  const [got, setGot] = useState({ open: 0, days: 7 });
+  useEffect(() => {
+    let stale = false;
+    const look = () => {
+      if (document.visibilityState !== "visible") return;
+      api.errorsSummary().then(s => { if (!stale) setGot(s); }).catch(() => {});
+    };
+    look();
+    const timer = setInterval(look, 60_000);
+    window.addEventListener("serp-monitor:errors", look);
+    return () => {
+      stale = true;
+      clearInterval(timer);
+      window.removeEventListener("serp-monitor:errors", look);
+    };
+  }, [pathname]);
+  return got;
+}
+
 export function HeaderShell() {
   const { t } = useT();
   const pathname = usePathname() || "/";
+  const errors = useOpenErrors(pathname);
 
   /** Jobs owns both the list and everything under /jobs and /runs, so reading
    *  a run does not leave the header looking like nowhere is selected. */
@@ -58,6 +85,14 @@ export function HeaderShell() {
               >
                 <Icon name={item.icon} className="h-3.5 w-3.5" />
                 {t.nav[item.key]}
+                {item.key === "errors" && errors.open > 0 && (
+                  <span
+                    title={t.errors.navHint(errors.open, errors.days)}
+                    className="rounded-full bg-red-600 px-1.5 text-[11px] font-semibold leading-4 tabular-nums text-white"
+                  >
+                    {errors.open > 99 ? "99+" : errors.open}
+                  </span>
+                )}
               </Link>
             );
           })}

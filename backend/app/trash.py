@@ -129,7 +129,7 @@ def purge(db: Session, project: Project) -> dict:
     db.expire(project)
     db.delete(project)
     db.commit()
-    log.warning("project %s (%s) deleted for good; %s job(s) ungrouped", project_id, name, freed)
+    log.info("project %s (%s) deleted for good; %s job(s) ungrouped", project_id, name, freed)
     return {"jobs_ungrouped": freed}
 
 

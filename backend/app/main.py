@@ -7,18 +7,19 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from . import error_log
 from .db import Base, SessionLocal, engine
 from .models import SavedLocation
 from .amp_rotator import catch_up as amp_rotator_catch_up
 from .amp_rotator import remember_current as amp_rotator_remember_current
 from .provider_locations import warm_up as warm_up_locations
 from .routers import (
-    amp_rotator as amp_rotator_router, export, jobs, keyword_volumes, locations, project_positions,
+    amp_rotator as amp_rotator_router, errors, export, jobs, keyword_volumes, locations, project_positions,
     projects, runs, serp_upload, settings as settings_router, tools, trash as trash_router,
 )
 from .scheduler import (
     get_scheduler, prune_amp_rotator_schedules, prune_project_schedules, reload_all_schedules,
-    reload_tool_schedules,
+    reload_tool_schedules, schedule_error_prune,
 )
 from .tasks import mark_orphaned_runs_failed
 from .trash import schedule_purge
@@ -37,6 +38,10 @@ def _configure_logging() -> None:
     httpx logs every request URL at INFO, and SerpAPI carries its api_key in the
     query string. Turning the root up would print credentials into the log.
     `propagate` is off so uvicorn's own handlers never print a line twice.
+
+    Warnings and errors of everything else (the scheduler, asyncio) go to the
+    same output. Python prints those by itself while the root has no handler;
+    the error log puts one there, which would silence them.
     """
     level = os.environ.get("LOG_LEVEL", "INFO").upper()
     app_log = logging.getLogger("app")
@@ -51,6 +56,10 @@ def _configure_logging() -> None:
             datefmt="%Y-%m-%d %H:%M:%S",
         ))
         app_log.addHandler(handler)
+        others = logging.StreamHandler()
+        others.setLevel(logging.WARNING)
+        others.setFormatter(handler.formatter)
+        logging.getLogger().addHandler(others)
 
 
 _configure_logging()
@@ -207,6 +216,10 @@ def _migrate_sqlite_columns() -> None:
             existing = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
             if column not in existing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+        # The failed sends alone, by when: the Errors page and the header's
+        # count look for them all the time, and a send's row is wide.
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_tool_deliveries_failed ON tool_deliveries (sent_at) WHERE ok IS 0"))
         for table, column, value in backfills:
             existing = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
             if column in existing:
@@ -238,6 +251,8 @@ async def lifespan(_: FastAPI):
     _drop_location_mirror_from_main_db()
     Base.metadata.create_all(bind=engine)
     _migrate_sqlite_columns()
+    # From here on, what goes wrong is on the Errors page too.
+    error_log.start()
     db = SessionLocal()
     try:
         mark_orphaned_runs_failed(db)
@@ -259,6 +274,7 @@ async def lifespan(_: FastAPI):
         db.close()
     # Projects whose days in the trash are over, now and once a day.
     schedule_purge()
+    schedule_error_prune()
     # DataForSEO's location list and the saved locations' Google IDs, fetched
     # in the background so the job form never waits for them.
     warm_up_locations()
@@ -269,9 +285,13 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         sched.shutdown(wait=False)
+        error_log.stop()
 
 
 app = FastAPI(title="SERP Monitor", lifespan=lifespan)
+
+# An uncaught exception of a request goes to the Errors page, and on.
+app.add_middleware(error_log.ErrorCaptureMiddleware)
 
 # Same-origin via Caddy reverse proxy in prod; CORS open in dev for convenience.
 app.add_middleware(
@@ -286,6 +306,7 @@ app.include_router(trash_router.router)
 app.include_router(projects.router)
 app.include_router(project_positions.router)
 app.include_router(tools.router)
+app.include_router(errors.router)
 app.include_router(amp_rotator_router.router)
 app.include_router(serp_upload.router)
 app.include_router(runs.router)
