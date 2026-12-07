@@ -107,6 +107,13 @@ def test_warnings_of_the_app_are_kept_and_of_others_only_errors(running):
         ("warning", "a rotator did not answer"), ("error", "the scheduler failed")]
 
 
+def test_an_error_is_counted_once_even_where_the_app_logger_propagates(running, monkeypatch):
+    monkeypatch.setattr(logging.getLogger("app"), "propagate", True)       # a script, a test: no main.py
+    log.error("once")
+    (g,) = groups(running)
+    assert g.count == 1
+
+
 def test_an_uncaught_exception_of_a_thread(running, monkeypatch):
     monkeypatch.setattr(threading, "excepthook", error_log._thread_hook)   # pytest has put its own there
 

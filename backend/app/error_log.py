@@ -167,11 +167,20 @@ def capture(item: Captured) -> None:
 
 class LogCapture(logging.Handler):
     """Hands log records to the writer. `extra={"skip_error_log": True}` on a
-    call keeps it out: what it says is read from its own table already."""
+    call keeps it out: what it says is read from its own table already.
+    `skip_app`: on the root, leave the app's own records to the handler on the
+    "app" logger — they reach the root too wherever that logger propagates
+    (a script, a test), and would be counted twice."""
+
+    def __init__(self, skip_app: bool = False):
+        super().__init__()
+        self.skip_app = skip_app
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             if getattr(record, "skip_error_log", False) or threading.current_thread().name == _WRITER:
+                return
+            if self.skip_app and (record.name == "app" or record.name.startswith("app.")):
                 return
             exc = record.exc_info[1] if record.exc_info and record.exc_info[1] else None
             capture(Captured(
@@ -321,7 +330,7 @@ def start() -> None:
     # The app's loggers do not propagate (main._configure_logging), so nothing
     # reaches both.
     for logger, level in ((app_log, logging.WARNING), (root, logging.ERROR)):
-        handler = LogCapture()
+        handler = LogCapture(skip_app=logger is root)
         handler.setLevel(level)
         logger.addHandler(handler)
         _handlers.append((logger, handler))
