@@ -83,7 +83,8 @@ const messagesEn = {
     none: "No errors in this period.",
     noneMatch: "Nothing matches the filters.",
     more: (n: number) => `Show more (${n})`,
-    sendRefused: (code: number) => `The Proxy Checker refused: HTTP ${code}`,
+    sendRefused: (code: number) =>
+      (code >= 200 && code < 300 ? `The Proxy Checker's answer could not be read (HTTP ${code})` : `The Proxy Checker refused: HTTP ${code}`),
     sendUnanswered: "The Proxy Checker did not answer",
     ampFailed: (host: string) => `The AMP Rotator ${host} did not answer`,
     run: (id: number) => `run ${id}`,
@@ -1147,7 +1148,8 @@ melbet	kz	34	20,000	0.45`,
       tookHint: "How long the request took. The Proxy Checker is behind Cloudflare, which gives up after 120 s with HTTP 524 \u2014 hence at most 3 domains per request.",
       sendingBusy: "Wait for the send that is running to finish.",
       sendingDone: "The send has finished.",
-      refused: (code: number | null) => (code ? `refused \u00b7 HTTP ${code}` : "no answer"),
+      refused: (code: number | null) =>
+        (code && code >= 200 && code < 300 ? "not read" : code ? `refused \u00b7 HTTP ${code}` : "no answer"),
       exchange: {
         show: "curl and raw answer",
         hide: "hide curl and answer",
@@ -1233,7 +1235,8 @@ melbet	kz	34	20,000	0.45`,
         neverSent: "not sent to the Proxy Checker yet",
         otherTime: (when: string) => `last checked ${when}, not in this period`,
         refused: (when: string, code: number | null) =>
-          (code ? `sent ${when}, refused · HTTP ${code}` : `sent ${when}, no answer`),
+          (code && code >= 200 && code < 300 ? `sent ${when}, the answer could not be read`
+            : code ? `sent ${when}, refused · HTTP ${code}` : `sent ${when}, no answer`),
         notRead: (when: string) => `sent ${when}, the answer says nothing about it`,
       },
       empty: "For this period there are no domains of this project in the SERPs and no answers from the proxies.",
@@ -1776,7 +1779,8 @@ const messagesRu: Messages = {
     none: "За этот период ошибок нет.",
     noneMatch: "Под фильтры ничего не подходит.",
     more: (n: number) => `Показать ещё (${n})`,
-    sendRefused: (code: number) => `Proxy Checker отказал: HTTP ${code}`,
+    sendRefused: (code: number) =>
+      (code >= 200 && code < 300 ? `Ответ Proxy Checker не прочитан (HTTP ${code})` : `Proxy Checker отказал: HTTP ${code}`),
     sendUnanswered: "Proxy Checker не ответил",
     ampFailed: (host: string) => `AMP Rotator ${host} не ответил`,
     run: (id: number) => `прогон ${id}`,
@@ -2875,7 +2879,8 @@ melbet	kz	34	20 000	0,45`,
       tookHint: "Сколько шёл запрос. Proxy Checker стоит за Cloudflare, который через 120 с обрывает запрос с ошибкой HTTP 524, — поэтому в одном запросе не больше 3 доменов.",
       sendingBusy: "Дождитесь окончания идущей отправки.",
       sendingDone: "Отправка завершена.",
-      refused: (code: number | null) => (code ? `отклонено · HTTP ${code}` : "нет ответа"),
+      refused: (code: number | null) =>
+        (code && code >= 200 && code < 300 ? "не прочитан" : code ? `отклонено · HTTP ${code}` : "нет ответа"),
     },
     blocks: {
       title: "Домены в выдаче: статус по прокси",
@@ -2947,7 +2952,8 @@ melbet	kz	34	20 000	0,45`,
         neverSent: "ещё не отправлялся в Proxy Checker",
         otherTime: (when: string) => `проверен ${when}, за выбранный период — нет`,
         refused: (when: string, code: number | null) =>
-          (code ? `отправлен ${when}, отклонено · HTTP ${code}` : `отправлен ${when}, ответа нет`),
+          (code && code >= 200 && code < 300 ? `отправлен ${when}, ответ не прочитан`
+            : code ? `отправлен ${when}, отклонено · HTTP ${code}` : `отправлен ${when}, ответа нет`),
         notRead: (when: string) => `отправлен ${when}, в ответе о нём ничего нет`,
       },
       empty: "За этот период нет ни доменов проекта в выдаче, ни ответов прокси.",

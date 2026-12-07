@@ -328,7 +328,9 @@ def test_no_new_raw_lookup_of_a_project():
     allowed = {"live_projects.py": 2, "routers/trash.py": 1,
                # Both after a check of the same request: see amp router's
                # _get_endpoint, and project_positions().
-               "amp_rotator.py": 1, "routers/project_positions.py": 1}
+               "amp_rotator.py": 1, "routers/project_positions.py": 1,
+               # Reading old answers again: history, the trash's included.
+               "proxy_checker.py": 1}
     root = Path(trash.__file__).parent
     found = {}
     for f in root.rglob("*.py"):

@@ -111,6 +111,7 @@ entered there, and until both are nothing is sent.
 from __future__ import annotations
 
 import itertools
+import re
 import json
 import logging
 import threading
@@ -578,10 +579,45 @@ def drop_old_exchanges(db: Session, now: datetime | None = None, batch: int = 50
         done += len(ids)
 
 
+def reread_answers(db: Session, since: datetime | None = None) -> int:
+    """Statuses for the sends whose answer was kept but not read — a JSON
+    answer with other text before it, which was taken for no answer until
+    2026-12-07. Each gets what its answer said, dated when it came. Only sends
+    with no statuses at all, so nothing is recorded twice. Returns how many
+    statuses. Before drop_old_exchanges: the answer is what goes then."""
+    q = (db.query(ToolDelivery)
+         .outerjoin(DomainProxyCheckLog, DomainProxyCheckLog.delivery_id == ToolDelivery.id)
+         .filter(ToolDelivery.tool == TOOL, ToolDelivery.status_code.between(200, 299),
+                 ToolDelivery.response_raw.isnot(None), DomainProxyCheckLog.id.is_(None)))
+    if since is not None:
+        q = q.filter(ToolDelivery.sent_at >= since)
+    found = 0
+    for d in q.order_by(ToolDelivery.id).all():
+        body = (d.response_raw or "").split("\n\n", 1)[-1]
+        data, noise = answer_json(body)
+        if not noise or not isinstance(data, dict):
+            continue                              # read when it came, or not JSON at all
+        project = db.get(Project, d.project_id) if d.project_id else None
+        parents = amp_parents(db, project) if project else {}
+        n = record_statuses(db, d.geo, list(d.domains or []), data, d.id, project_id=d.project_id,
+                            amp_parents={x: parents[x] for x in d.domains or [] if x in parents})
+        if n:
+            at = d.sent_at + timedelta(milliseconds=d.duration_ms or 0)
+            db.query(DomainProxyCheckLog).filter(DomainProxyCheckLog.delivery_id == d.id).update(
+                {DomainProxyCheckLog.checked_at: at}, synchronize_session=False)
+            d.ok = True
+        found += n
+        db.commit()
+    return found
+
+
 def drop_old_exchanges_tick() -> None:
     """The scheduler's callable (top-level, so the job store can pickle it)."""
     db = SessionLocal()
     try:
+        n = reread_answers(db)
+        if n:
+            log.info("proxy checker: %d status(es) read again from answers that had other text before them", n)
         n = drop_old_exchanges(db)
         if n:
             log.info("proxy checker: request and answer cleared from %d send(s) older than %d days", n, EXCHANGE_DAYS)
@@ -597,6 +633,39 @@ def recent_window() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=WINDOW_HOURS)
 
 
+def answer_json(text: str) -> tuple[object, str]:
+    """(the answer's JSON, the text before it). The answer is JSON — but a
+    server that prints its own warnings puts them in front of it (2026-12-07:
+    the Proxy Checker, with its disk full, answered HTTP 200 with a screenful of
+    PHP "No space left on device" warnings and its JSON after them). So when the
+    whole is not JSON, the object that ends it is taken: one that starts after
+    other text and runs to the end. (None, "") when there is none."""
+    text = text or ""
+    try:
+        return json.loads(text), ""
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    tries = 0
+    at = text.find("{")
+    while at != -1 and tries < 500:
+        tries += 1
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except ValueError:
+            at = text.find("{", at + 1)
+            continue
+        if isinstance(value, dict) and not text[end:].strip():
+            return value, text[:at]
+        at = text.find("{", end if end > at else at + 1)
+    return None, ""
+
+
+def _first_words(noise: str) -> str:
+    """The text before an answer as it reads: no tags, one line."""
+    return " ".join(re.sub(r"<[^>]+>", " ", noise).split())[:300]
+
+
 class Sent(NamedTuple):
     ok: bool
     status_code: int | None      # None = no HTTP answer at all
@@ -605,6 +674,8 @@ class Sent(NamedTuple):
     raw: str                     # the answer as received, or the transport's error
     data: object = None          # the answer's JSON, when it was JSON
     seconds: float | None = None  # how long it took, to the answer or the failure
+    #: Text the server put before its JSON (its own warnings); "" when none.
+    noise: str = ""
 
 
 def read_answer(data: object, sent: list[str]) -> dict[str, dict[str, str]]:
@@ -670,13 +741,16 @@ def send_one(url: str, token: str, geo: str, domains: list[str],
     started = time.monotonic()
     try:
         r = client.post(url, content=body.encode("utf-8"), headers=dict(headers))
-        try:
-            data = r.json()
-        except ValueError:
-            data = None
-        return Sent(200 <= r.status_code < 300, r.status_code,
-                    _mask(redact(r.text or ""), token)[:300], request, raw_response(r, token), data,
-                    time.monotonic() - started)
+        data, noise = answer_json(r.text)
+        excerpt = _mask(redact(r.text or ""), token)
+        ok = 200 <= r.status_code < 300
+        if ok and not isinstance(data, dict):
+            # "OK" and nothing that can be read: not a send that went through.
+            # It was counted as one, and recorded nothing, silently.
+            ok = False
+            excerpt = "the answer is not the JSON expected: " + _first_words(excerpt)
+        return Sent(ok, r.status_code, excerpt[:300], request, raw_response(r, token), data,
+                    time.monotonic() - started, _mask(redact(_first_words(noise)), token))
     except httpx.ReadTimeout as e:
         # Connected, asked, and no answer came in time: say how long that was,
         # since it is a setting and the likely thing to change.
@@ -766,6 +840,10 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
                 log.warning("proxy checker refused %s for project %s: %s %s",
                             geo, project.id, sent.status_code, sent.excerpt[:120],
                             extra={"skip_error_log": True})      # the Errors page reads the send itself
+            elif sent.noise:
+                # Its answers are still read; that something is wrong on its
+                # side is said once per kind, on the Errors page.
+                log.error("the Proxy Checker put its own errors before its answer: %s", sent.noise)
             # This request is done: saved now, not when the last one is.
             db.commit()
             progress["done"] += 1
