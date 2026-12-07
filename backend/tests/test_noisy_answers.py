@@ -15,7 +15,7 @@ from app.db import Base
 from app.models import DomainProxyCheckLog, ErrorGroup, Project, ToolDelivery
 
 NOISE = '<br />\n<b>Warning</b>:  file_put_contents(/var/www/logs/checks/p1_1.log): Failed to open stream: No space left on device in <b>/var/www/src/CheckService.php</b> on line <b>568</b><br />\n' * 12
-ANSWER = '{"a.example":{"KZ - beeline":"PASS","KZ - kcell":"FAIL"},"b.example":{"KZ - beeline":"PASS"}}'
+ANSWER = '{"a.example":{"KZ - Provider A":"PASS","KZ - Provider B":"FAIL"},"b.example":{"KZ - Provider A":"PASS"}}'
 WHEN = datetime(2026, 12, 7, 10, 49)
 
 
@@ -80,7 +80,7 @@ def test_a_send_records_what_a_noisy_answer_says_and_says_the_checker_is_unwell(
     (row,) = deliver(db, NOISE + ANSWER, monkeypatch)
     assert row.ok
     got = {c.domain: c.statuses for c in db.query(DomainProxyCheckLog)}
-    assert got == {"a.example": {"KZ - beeline": "PASS", "KZ - kcell": "FAIL"}, "b.example": {"KZ - beeline": "PASS"}}
+    assert got == {"a.example": {"KZ - Provider A": "PASS", "KZ - Provider B": "FAIL"}, "b.example": {"KZ - Provider A": "PASS"}}
     assert seen and "No space left on device" in seen[0]
 
 
