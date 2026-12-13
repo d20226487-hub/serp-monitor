@@ -378,10 +378,11 @@ async def run_direct_check(project_id: int, payload: DirectCheckRunIn | None = N
 
 # --- which domains are in the SERPs, and what each proxy says of them --------
 
-def _period(db: Session, project: Project, start: str | None, end: str | None) -> tuple[list[dict], list[dict], bool]:
+def _period(db: Session, project: Project, start: str | None,
+            end: str | None) -> tuple[list[dict], list[dict], bool, set[str]]:
     """What both views of a period are built from: (the project's domains in
     the SERPs around it, the proxies' newest answers inside it, whether the
-    period reaches today). See ../blocks.py for why the SERPs are read a week
+    period reaches today, the engines whose SERPs were read around it). See ../blocks.py for why the SERPs are read a week
     further back than the answers."""
     since, until = _parse_stamp(start, "start"), _parse_stamp(end, "end")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -409,9 +410,9 @@ def _period(db: Session, project: Project, start: str | None, end: str | None) -
 
     upto = until or now
     back = (since or upto) - timedelta(days=blocks.STANDING_DAYS)
-    standing = blocks.in_serps(
-        project_positions(project.id, back.isoformat(), upto.isoformat(), db), pc.project_geos(db, project))
-    return standing, checks, until is None or until > now
+    positions, geos = project_positions(project.id, back.isoformat(), upto.isoformat(), db), pc.project_geos(db, project)
+    return (blocks.in_serps(positions, geos), checks, until is None or until > now,
+            blocks.engines_read(positions, geos))
 
 
 def _with_amp_dates(db: Session, project: Project, amp_rows: list[dict]) -> None:
@@ -449,12 +450,18 @@ def project_blocks(
     ranks, and the status each proxy gave it in that period — and the same for
     the AMP domains. See blocks.period_rows."""
     project = _project(db, project_id)
-    standing, checks, reaches_today = _period(db, project, start, end)
+    standing, checks, reaches_today, _read = _period(db, project, start, end)
     # Today's AMP domains can only be added to a period that includes today:
     # yesterday's are known only where they were checked.
-    amp_map = pc.amp_of(db, project.id) if reaches_today else {}
-    rows, amp_rows = blocks.period_rows(standing, checks, amp_map)
+    amp_today = pc.amp_of(db, project.id)
+    rows, amp_rows = blocks.period_rows(standing, checks, amp_today if reaches_today else {})
     _with_amp_dates(db, project, amp_rows)
+    # Today's AMP domain, or an earlier one: the page hides the earlier ones
+    # until asked (user, 2026-12-13). "Today's" as on the Overview: the ones
+    # the rotators named last.
+    current = {host for hosts in amp_today.values() for host in hosts}
+    for r in amp_rows:
+        r["amp_current"] = r["domain"] in current
 
     sending = set(pc.send_geos(db, project))
     # The last time each domain went to the Proxy Checker for each country, and
@@ -494,7 +501,7 @@ def project_blocks(
         "counts": blocks.counts(rows),
         "rows": rows,
         # The same for the AMP domains. `has_amp`: there is an AMP side to show.
-        "has_amp": bool(amp_rows) or bool(pc.amp_of(db, project.id)),
+        "has_amp": bool(amp_rows) or bool(amp_today),
         "amp_proxies": blocks.proxies_by_geo(amp_rows),
         "amp_counts": blocks.counts(amp_rows),
         "amp_rows": amp_rows,
@@ -512,11 +519,13 @@ def project_blocks_failing(
     project's own domains, and today's AMP domains, each by its newest answer
     INSIDE the period. See blocks.overview_list."""
     project = _project(db, project_id)
-    standing, checks, _reaches_today = _period(db, project, start, end)
+    standing, checks, _reaches_today, read = _period(db, project, start, end)
     by_key = {(r["geo"], r["domain"]): r for r in standing}
     # Today's AMP domains only: the ones the rotators named last.
     current = {host for hosts in pc.amp_of(db, project.id).values() for host in hosts}
-    out = blocks.overview_list(checks, by_key, current)
+    out = blocks.overview_list(checks, by_key, current, read)
     _with_amp_dates(db, project, out["amp_rows"])
+    for r in out["amp_rows"]:
+        r["amp_current"] = True
     # The AMP part is shown while the project has AMP domains today.
     return {**out, "has_amp": bool(current)}

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -15,6 +15,7 @@ from ..db import get_db
 from ..live_projects import live_project, project_or_404, trashed_ids
 from ..models import AmpDomain, AmpEndpoint, Project
 from ..scheduler import amp_rotator_next_run, remove_amp_rotator_schedule, upsert_amp_rotator_schedule
+from .project_positions import _parse_stamp
 
 router = APIRouter(tags=["tools"])
 
@@ -219,6 +220,19 @@ def _project_amp(db: Session, project_id: int) -> dict:
 def project_amp_domains(project_id: int, db: Session = Depends(get_db)):
     """Today's AMP domain of each of the project's domains, as last fetched."""
     return _project_amp(db, project_id)
+
+
+@router.get("/projects/{project_id}/amp-domains/history")
+def project_amp_history(
+    project_id: int,
+    start: str | None = Query(None, description="ISO-8601, inclusive"),
+    end: str | None = Query(None, description="ISO-8601, exclusive"),
+    db: Session = Depends(get_db),
+):
+    """The AMP domains the project's sites had in a period. See
+    amp_rotator.named_between."""
+    project = project_or_404(db, project_id)
+    return {"rows": amp.named_between(db, project, _parse_stamp(start, "start"), _parse_stamp(end, "end"))}
 
 
 @router.post("/projects/{project_id}/amp-domains/refresh")

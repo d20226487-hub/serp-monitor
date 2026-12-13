@@ -12,6 +12,9 @@ export type Lang = "en" | "ru";
 
 const STORAGE_KEY = "lang";
 
+/** "выдача Google", "выдача Яндекса": an engine's name as whose SERP it is. */
+const ofEngine = (engine: string) => (engine === "Яндекс" ? "Яндекса" : engine);
+
 // Russian three-form plural selector (one / few / many).
 function pluralRu(n: number, [one, few, many]: [string, string, string]): string {
   const abs = Math.abs(n);
@@ -29,6 +32,9 @@ const messagesEn = {
   themeSwitchToLight: "Switch to light mode",
   themeSwitchToDark: "Switch to dark mode",
   common: {
+    showRest: (n: number) => `Show the other ${n}`,
+    showFirst: (n: number) => `Show only the first ${n}`,
+    rowsShown: (n: number, of: number) => `${n} of ${of} shown`,
     loading: "Loading…",
     cancel: "Cancel",
     save: "Save",
@@ -1195,7 +1201,7 @@ melbet	kz	34	20,000	0.45`,
         failing: "Not PASS", checked: "Checked",
       },
       helpAmp:
-        "Under each country's table is a second one for AMP domains: the ones that country's SERPs show themselves, and today's AMP domain of every domain Google's SERPs found there — the host a visitor from Google lands on. Yandex has no AMP, so a domain only Yandex shows brings none.",
+        "Under each country's table is a second one for AMP domains: the ones that country's SERPs show themselves, and today's AMP domain of every domain Google's SERPs found there — the host a visitor from Google lands on. Yandex has no AMP, so a domain only Yandex shows brings none. Earlier AMP domains \u2014 the ones the AMP Rotator has moved on from \u2014 are hidden until you show them with the button. An orange date means the AMP domain is not today\u2019s.",
       ampOf: (main: string) => `AMP of ${main}`,
       ampInSerps: "in the SERPs itself",
       viaMain: "its main domain's position",
@@ -1206,7 +1212,7 @@ melbet	kz	34	20,000	0.45`,
       failingNoChecksPill: "no checks",
       failingPeriod: "Period",
       failingHelp:
-        "Domains in the SERPs in this period where at least one proxy did not say PASS — by each domain's latest check inside the period.",
+        "The project\u2019s domains where at least one proxy did not say PASS — by each domain's latest check inside the period.",
       failingNone: "Every domain checked in this period passes.",
       failingNoChecks: "Nothing was checked in this period.",
       failingUnchecked: (n: number) => `Not checked in this period: ${n}.`,
@@ -1214,9 +1220,21 @@ melbet	kz	34	20,000	0.45`,
       failingMain: "Main domains",
       failingAmp: "AMP domains",
       failingAmpToday: "Today's AMP domains only — the ones the AMP Rotator named last. Earlier ones are on the Blocks tab.",
-      failingNoneOfKind: "None.",
       // Main domains, split by engine (user, 2026-11-29: "add a subgroup: Yandex vs Google").
-      failingNoneInEngine: "None in this engine's SERPs.",
+      failingNoneInEngine: {
+        notRead: (engine: string) => `No ${engine} SERP was loaded for this period or the week before it.`,
+        noneOfOurs: (engine: string) => `${engine} SERPs were loaded, but show none of the project\u2019s domains.`,
+        notChecked: (engine: string, inSerps: number) =>
+          `${engine} SERPs were loaded: ${inSerps} of the project\u2019s domains ${inSerps === 1 ? "is" : "are"} in them, none of which was checked in this period.`,
+        allPass: (engine: string, inSerps: number, checked: number) =>
+          `No blocked domains. ${engine} SERPs show ${inSerps} of the project\u2019s domains; checked: ${checked}, all pass.`,
+      },
+      failingAmpNone: (checked: number) =>
+        (checked > 0 ? `No blocked domains: today\u2019s AMP domains checked \u2014 ${checked}, all pass.` : "Today\u2019s AMP domains were not checked in this period."),
+      failingAmpEarlier: (n: number) => `Of those, not passing: ${n}.`,
+      ampNotTodays: "Not today\u2019s AMP domain.",
+      ampEarlierShow: (n: number) => `Show earlier AMP domains: ${n}`,
+      ampEarlierHide: "Hide earlier AMP domains",
       failingBothEngines: "A domain both engines show is listed under each, with its position in that engine.",
       failingNowhere: "Not in any SERP",
       failingNowhereHint:
@@ -1304,6 +1322,11 @@ melbet	kz	34	20,000	0.45`,
       fetchFailed: (code: number | null) => (code ? `failed · HTTP ${code}` : "no answer"),
       nextRun: (when: string) => `next: ${when}`,
       projectTitle: "AMP domains today",
+      periodTitle: "AMP domains in the period",
+      periodHelp: "The AMP domains this project\u2019s domains had in the chosen period, the latest first. The dates are the days the AMP Rotator named each one; the ones that are not today\u2019s are in orange.",
+      periodEmpty: "The rotator named no AMP domain in this period.",
+      period: "Period",
+      periodCol: { amp: "AMP domain", when: "Was AMP" },
       projectHelp: "Today's AMP domain of each of this project's domains, as its AMP Rotator last answered. Results on these domains, and on the ones named on earlier days, count as the project's on the Positions tab.",
       settingsLink: "Endpoints are set in Settings → Tools Connection",
       fetchedAt: (when: string) => `fetched ${when}`,
@@ -1326,6 +1349,7 @@ melbet	kz	34	20,000	0.45`,
       every: (h: number) =>
         h === 1 ? "every hour" : h < 24 ? `every ${h} hours` : h === 24 ? "every day" : h === 168 ? "every week" : `every ${h / 24} days`,
       domains: "Domains",
+      picked: (n: number, of: number) => `${n} of ${of} picked`,
       allDomains: "All domains, including ones added to the project later",
       allHint: "Untick \u201cAll domains\u201d to choose them one by one.",
       domainsHint: "Click a domain to switch it off or on.",
@@ -1725,6 +1749,9 @@ const messagesRu: Messages = {
   themeSwitchToLight: "Переключить на светлую тему",
   themeSwitchToDark: "Переключить на тёмную тему",
   common: {
+    showRest: (n: number) => `Показать остальные ${n}`,
+    showFirst: (n: number) => `Показать только первые ${n}`,
+    rowsShown: (n: number, of: number) => `показано ${n} из ${of}`,
     loading: "Загрузка…",
     cancel: "Отмена",
     save: "Сохранить",
@@ -2913,7 +2940,7 @@ melbet	kz	34	20 000	0,45`,
         failing: "Не PASS", checked: "Проверен",
       },
       helpAmp:
-        "Под таблицей каждой страны — вторая, для AMP-доменов: тех, что сами есть в выдаче этой страны, и сегодняшнего AMP-домена каждого домена, найденного там в выдаче Google, — именно на него попадает посетитель из Google. В Яндексе AMP нет, поэтому домен, который есть только в Яндексе, AMP-домен с собой не приводит.",
+        "Под таблицей каждой страны — вторая, для AMP-доменов: тех, что сами есть в выдаче этой страны, и сегодняшнего AMP-домена каждого домена, найденного там в выдаче Google, — именно на него попадает посетитель из Google. В Яндексе AMP нет, поэтому домен, который есть только в Яндексе, AMP-домен с собой не приводит. Прежние AMP-домены — те, которые AMP Rotator уже сменил, — скрыты, их показывает кнопка. Оранжевая дата — AMP-домен не сегодняшний.",
       ampOf: (main: string) => `AMP для ${main}`,
       ampInSerps: "сам в выдаче",
       viaMain: "позиция основного домена",
@@ -2924,7 +2951,7 @@ melbet	kz	34	20 000	0,45`,
       failingNoChecksPill: "проверок не было",
       failingPeriod: "Период",
       failingHelp:
-        "Домены из выдачи за этот период, у которых хотя бы один прокси ответил не PASS, — по последней проверке каждого домена внутри периода.",
+        "Домены проекта, у которых хотя бы один прокси ответил не PASS, — по последней проверке каждого домена внутри периода.",
       failingNone: "Все домены, проверенные за этот период, проходят.",
       failingNoChecks: "За этот период ничего не проверено.",
       failingUnchecked: (n: number) => `Не проверено за этот период: ${n}.`,
@@ -2932,8 +2959,20 @@ melbet	kz	34	20 000	0,45`,
       failingMain: "Основные домены",
       failingAmp: "AMP-домены",
       failingAmpToday: "Только сегодняшние AMP-домены — те, что AMP Rotator назвал последними. Прежние — на вкладке «Блокировки».",
-      failingNoneOfKind: "Нет.",
-      failingNoneInEngine: "В выдаче этого поисковика — нет.",
+      failingNoneInEngine: {
+        notRead: (engine: string) => `За этот период и неделю до него выдача ${ofEngine(engine)} не загружалась.`,
+        noneOfOurs: (engine: string) => `Выдача ${ofEngine(engine)} загружена, но доменов проекта в ней нет.`,
+        notChecked: (engine: string, inSerps: number) =>
+          `Выдача ${ofEngine(engine)} загружена: доменов проекта в ней — ${inSerps}, но за этот период они не проверялись.`,
+        allPass: (engine: string, inSerps: number, checked: number) =>
+          `Заблокированных доменов нет. В выдаче ${ofEngine(engine)} доменов проекта — ${inSerps}, проверено — ${checked}, все проходят.`,
+      },
+      failingAmpNone: (checked: number) =>
+        (checked > 0 ? `Заблокированных нет: сегодняшних AMP-доменов проверено — ${checked}, все проходят.` : "За этот период сегодняшние AMP-домены не проверялись."),
+      failingAmpEarlier: (n: number) => `Из них не проходит: ${n}.`,
+      ampNotTodays: "Не сегодняшний AMP-домен.",
+      ampEarlierShow: (n: number) => `Показать прежние AMP-домены: ${n}`,
+      ampEarlierHide: "Скрыть прежние AMP-домены",
       failingBothEngines: "Домен из выдачи обоих поисковиков показан в каждом — с позицией именно в нём.",
       failingNowhere: "Нет ни в одной выдаче",
       failingNowhereHint:
@@ -3022,6 +3061,11 @@ melbet	kz	34	20 000	0,45`,
       fetchFailed: (code: number | null) => (code ? `ошибка · HTTP ${code}` : "нет ответа"),
       nextRun: (when: string) => `следующий: ${when}`,
       projectTitle: "AMP-домены сегодня",
+      periodTitle: "AMP-домены за период",
+      periodHelp: "AMP-домены, которые были у доменов проекта в выбранный период, — последние сверху. Даты — дни, в которые AMP Rotator называл этот AMP-домен; у не сегодняшних дата оранжевая.",
+      periodEmpty: "За этот период ротатор не назвал ни одного AMP-домена.",
+      period: "Период",
+      periodCol: { amp: "AMP-домен", when: "Был AMP" },
       projectHelp: "Сегодняшний AMP-домен каждого домена проекта — по последнему ответу его AMP Rotator. Результаты на этих доменах и на тех, что были названы в прежние дни, считаются результатами проекта на вкладке «Позиции».",
       settingsLink: "Эндпоинты задаются в «Настройки → Подключение инструментов»",
       fetchedAt: (when: string) => `получено ${when}`,
@@ -3048,6 +3092,7 @@ melbet	kz	34	20 000	0,45`,
               : h === 168 ? "раз в неделю"
                 : `раз в ${h / 24} ${pluralRu(h / 24, ["день", "дня", "дней"])}`,
       domains: "Домены",
+      picked: (n: number, of: number) => `выбрано ${n} из ${of}`,
       allDomains: "Все домены, в том числе добавленные в проект позже",
       allHint: "Снимите «Все домены», чтобы выбрать их по одному.",
       domainsHint: "Нажмите на домен, чтобы выключить или включить его.",

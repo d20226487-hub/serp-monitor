@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BlockRow } from "@/lib/api";
-import { byEngine, byGeo, elsewhere } from "@/lib/engine-groups";
+import { byEngine, byGeo, elsewhere, whyEmpty } from "@/lib/engine-groups";
 
 const standing = (best_position: number, best_keyword = "kw", keywords = 1) =>
   ({ keywords, best_position, best_keyword, last_seen: "2026-11-29T05:00:00" });
@@ -66,5 +66,15 @@ describe("byGeo", () => {
       ["KZ", ["a.example", "c.example"]],
     ]);
     expect(byGeo([])).toEqual([]);
+  });
+});
+
+describe("whyEmpty", () => {
+  it("tells SERPs never loaded from SERPs with nothing blocked in them", () => {
+    expect(whyEmpty(undefined)).toBe("notRead");
+    expect(whyEmpty({ read: false, in_serps: 0, checked: 0 })).toBe("notRead");
+    expect(whyEmpty({ read: true, in_serps: 0, checked: 0 })).toBe("noneOfOurs");
+    expect(whyEmpty({ read: true, in_serps: 4, checked: 0 })).toBe("notChecked");
+    expect(whyEmpty({ read: true, in_serps: 4, checked: 3 })).toBe("allPass");
   });
 });

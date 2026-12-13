@@ -464,3 +464,63 @@ class TestWhenItWasTheAmpDomain:
         avg = rows_of(pp.project_position_averages(p.id, None, None, db))["query"]["hits"]
         amp = next(h for h in avg if h["amp"])
         assert amp["amp_hosts"] == [{"host": "amp-mon.example", "from": MON, "to": TUE, "source": "rotator"}]
+
+
+# --------------------------------------------------------------------------
+# The "AMP domains" card for a period
+# --------------------------------------------------------------------------
+
+class TestNamedBetween:
+    """User, 2026-12-13: "add the date widget, so the user can see the last AMPs"."""
+
+    def history(self, db):
+        p, _job = project(db, (SITE, OTHER))
+        remember(db, [(p.id, SITE, "amp-mon.example", MON, MON), (p.id, SITE, "amp-tue.example", TUE, TUE),
+                      (p.id, OTHER, "amp-both.example", MON, TUE), (p.id, "gone.example", "amp-x.example", MON, TUE)])
+        db.commit()
+        return p
+
+    def hosts(self, db, p, start, end):
+        return [r["amp_domain"] for r in amp_rotator.named_between(db, p, start, end)]
+
+    def test_the_ones_named_in_the_period_the_latest_first(self, db):
+        p = self.history(db)
+        day = lambda d: datetime(2026, 10, d)
+        assert self.hosts(db, p, day(5), day(6)) == ["amp-both.example", "amp-mon.example"]
+        assert self.hosts(db, p, day(5), day(7)) == ["amp-tue.example", "amp-both.example", "amp-mon.example"]
+        assert self.hosts(db, p, day(7), day(8)) == []
+        # Open on both sides; a domain no longer in the project is left out.
+        assert len(self.hosts(db, p, None, None)) == 3
+
+    def test_one_still_named_runs_on_to_now(self, db, monkeypatch):
+        p = self.history(db)
+        db.add(AmpEndpoint(id=1, project_id=p.id, url="https://rotator.example/"))
+        db.flush()
+        db.add(AmpDomain(endpoint_id=1, project_id=p.id, domain=SITE, amp_domain="amp-tue.example", since=TUE, fetched_at=TUE))
+        db.commit()
+        monkeypatch.setattr(amp_rotator, "utcnow", lambda: WED)
+        (r,) = amp_rotator.named_between(db, p, datetime(2026, 10, 7), datetime(2026, 10, 8))
+        assert (r["domain"], r["amp_domain"], r["period"]["to"]) == (SITE, "amp-tue.example", None)
+
+
+class TestTheBlocksTabSaysWhichAmpDomainsAreTodays:
+    """User, 2026-12-13: "by default hide the AMP domains that are not today's"."""
+
+    def test_the_rotators_last_word_is_todays_and_the_rest_are_not(self, db):
+        from app.routers import tools
+        p, _job = project(db)
+        p.geos = ["KZ"]
+        remember(db, [(p.id, SITE, "amp-mon.example", MON, MON), (p.id, SITE, "amp-tue.example", TUE, TUE)])
+        db.add(AmpEndpoint(id=1, project_id=p.id, url="https://rotator.example/"))
+        db.flush()
+        db.add(AmpDomain(endpoint_id=1, project_id=p.id, domain=SITE, amp_domain="amp-tue.example", since=TUE, fetched_at=TUE))
+        for host in ("amp-mon.example", "amp-tue.example"):
+            db.add(DomainProxyCheckLog(project_id=p.id, geo="KZ", domain=host, main_domain=SITE,
+                                       statuses={"KZ - Provider A": "FAIL"}, checked_at=TUE))
+        db.commit()
+        # A period that is over: "today's" is still the rotators' last word.
+        got = tools.project_blocks(p.id, "2026-10-06T00:00:00Z", "2026-10-07T00:00:00Z", False, db)
+        assert {r["domain"]: r["amp_current"] for r in got["amp_rows"]} == {
+            "amp-mon.example": False, "amp-tue.example": True}
+        listed = tools.project_blocks_failing(p.id, "2026-10-06T00:00:00Z", "2026-10-07T00:00:00Z", db)
+        assert [r["domain"] for r in listed["amp_rows"]] == ["amp-tue.example"] and listed["amp_earlier"] == 1

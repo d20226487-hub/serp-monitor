@@ -119,6 +119,15 @@ def in_serps(positions: dict, geos: list[str]) -> list[dict]:
     ]
 
 
+def engines_read(positions: dict, geos: list[str]) -> set[str]:
+    """The search engines a SERP was read in for one of the project's GEOs —
+    whatever it showed. Tells "no SERP of this engine was loaded" from "its
+    SERPs were, and nothing of ours in them is blocked": the same empty list."""
+    allowed = set(geos)
+    return {serp["engine"] for serp in positions.get("serps", [])
+            if serp.get("rows") and (serp.get("country_code") or "").strip().upper() in allowed}
+
+
 def amp_standing(row: dict | None) -> dict | None:
     """A site's standing as its AMP domain inherits it: the site's place in
     Google's SERPs only (AMP_ENGINE). None where Google does not show the
@@ -262,8 +271,12 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
     return ordered(main), ordered(amp)
 
 
+#: The engines the Overview always speaks of, loaded or not.
+OVERVIEW_ENGINES = ("google", "yandex")
+
+
 def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
-                  current_amp: set[str]) -> dict:
+                  current_amp: set[str], read: set[str] | frozenset = frozenset()) -> dict:
     """The Overview's list for a period: not_passing, and the counts the card
     words its state with.
 
@@ -271,10 +284,26 @@ def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
     today's AMPs"): `current_amp` are the AMP domains the project's rotators
     named in their latest answers. An earlier AMP domain — checked in the
     period, or shown by a SERP itself — is left out of the rows AND the
-    counts here; the Blocks tab still lists it.
+    counts here; the Blocks tab still lists it, and `amp_earlier` says how
+    many such did not pass.
+
+    `engines` is what an engine's EMPTY list means (user, 2026-12-13: a Google
+    with nothing blocked read as a Google whose SERPs were never loaded):
+    whether its SERPs were `read` (engines_read), how many of the project's
+    domains they show (`in_serps`) and how many of those were `checked` inside
+    the period. Main domains only; one in two countries counts in each.
     """
     main, amp = not_passing(checks, standing)
     checked = {(c["geo"], c["domain"]) for c in checks}
+    engines = {e: {"read": e in read, "in_serps": 0, "checked": 0} for e in (*OVERVIEW_ENGINES, *sorted(read))}
+    for key, r in standing.items():
+        if r.get("main_domain"):
+            continue
+        for e in r["engines"]:
+            entry = engines.setdefault(e, {"read": True, "in_serps": 0, "checked": 0})
+            entry["read"] = True
+            entry["in_serps"] += 1
+            entry["checked"] += key in checked
     return {
         # How many of the project's domains some proxy reported on inside the
         # period, and how many of today's AMP domains.
@@ -286,6 +315,8 @@ def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
                          if key not in checked and (not r.get("main_domain") or key[1] in current_amp)),
         "rows": main,
         "amp_rows": [r for r in amp if r["domain"] in current_amp],
+        "amp_earlier": sum(r["domain"] not in current_amp for r in amp),
+        "engines": engines,
     }
 
 

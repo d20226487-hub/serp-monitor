@@ -60,6 +60,15 @@ export function ampOlderThanCheck(period: AmpPeriod | null | undefined, checkedA
   return period.to !== null && localDay(period.to) < checked;
 }
 
+/** Whether the host is not TODAY's AMP domain (user, 2026-12-13: "make the date
+ *  orange for such domains"): the rotator has moved on from it, or still names
+ *  it but has not switched the site today — the same rule, and the same
+ *  orange, as "Active since" on the "AMP domains today" card. */
+export function ampNotTodays(period: AmpPeriod | null | undefined, now: Date = new Date()): boolean {
+  if (!period?.from) return false;
+  return period.to !== null || localDay(period.from) !== localDay(now.toISOString());
+}
+
 /** Whether the host was not that day's AMP domain on the day of a check: it
  *  became its site's on an earlier day — whether the rotator had moved on
  *  (ampOlderThanCheck) or had not switched the site (user, 2026-11-30: "the

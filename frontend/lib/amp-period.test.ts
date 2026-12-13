@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ampDay, ampNotThatDays, ampOlderThanCheck, ampPeriodText } from "./amp-period";
+import { ampDay, ampNotThatDays, ampNotTodays, ampOlderThanCheck, ampPeriodText } from "./amp-period";
 
 const since = (day: string) => `since ${day}`;
 
@@ -81,5 +81,26 @@ describe("ampNotThatDays", () => {
     expect(ampNotThatDays({ from: day(12), to: day(12), source: "config" }, day(11))).toBe(false);
     expect(ampNotThatDays(null, day(16))).toBe(false);
     expect(ampNotThatDays({ from: day(10), to: null }, null)).toBe(false);
+  });
+});
+
+describe("ampNotTodays", () => {
+  const now = new Date("2026-12-13T09:00:00");
+  const today = new Date("2026-12-13T07:00:00").toISOString();
+  const yesterday = new Date("2026-12-12T07:00:00").toISOString();
+
+  it("is false only for one named since today and still named", () => {
+    expect(ampNotTodays({ from: today, to: null }, now)).toBe(false);
+    // The rotator did not switch the site today.
+    expect(ampNotTodays({ from: yesterday, to: null }, now)).toBe(true);
+    // Moved on from, even within today.
+    expect(ampNotTodays({ from: yesterday, to: yesterday }, now)).toBe(true);
+    expect(ampNotTodays({ from: today, to: today }, now)).toBe(true);
+    expect(ampNotTodays({ from: today, to: today, source: "config" }, now)).toBe(true);
+  });
+
+  it("says nothing of one with no dates", () => {
+    expect(ampNotTodays(null, now)).toBe(false);
+    expect(ampNotTodays({ from: null, to: null }, now)).toBe(false);
   });
 });

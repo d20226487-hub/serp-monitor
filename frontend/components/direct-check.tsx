@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api, DirectCheck } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Pill, SectionTitle, Switch, serverTime } from "@/components/ui";
 import { Icon } from "@/components/icons";
+import { FIRST_ROWS, useFirstRows } from "@/components/first-rows";
 import { SendingNote, useWhileSending } from "@/components/proxy-checker";
 
 /**
@@ -18,6 +19,10 @@ import { SendingNote, useWhileSending } from "@/components/proxy-checker";
  * also covers ones added to the project later (user, 2026-10-26: "Let the user
  * choose GEOs as well") — and, with the timer on, how often. The answers land
  * in the Blocks table above like any other. Nothing changes until "Save".
+ *
+ * A project can have hundreds of domains: the first 50 are shown, the rest
+ * behind a button (user, 2026-12-13). The saved picks then come first and the
+ * number picked is said, so that nothing is switched on out of sight.
  *
  * "Check now" sends the domains picked here once, whether or not the timer is
  * on and whether or not the choice is saved (user, asked for "a one-time
@@ -73,6 +78,16 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
     () => api.getDirectCheck(projectId).then(setData),
     () => { setMsg(t.tools.proxyChecker.sendingDone); onChanged?.(); },
   );
+
+  // In the order of what is SAVED, not of every click: a chip must not move
+  // from under the pointer.
+  const domains = useMemo(() => {
+    const list = data?.project_domains ?? [];
+    const saved = new Set(data?.domains ?? []);
+    if (list.length <= FIRST_ROWS || saved.size === 0) return list;
+    return [...list.filter(d => saved.has(d)), ...list.filter(d => !saved.has(d))];
+  }, [data?.project_domains, data?.domains]);
+  const { shown, more } = useFirstRows(domains);
 
   if (!data) return err ? <Callout tone="bad" icon="alert">{err}</Callout> : null;
 
@@ -152,7 +167,14 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
         )}
 
         <div className="space-y-2">
-          <div className="text-sm font-medium">{x.domains}</div>
+          <div className="text-sm font-medium">
+            {x.domains}
+            {data.project_domains.length > 0 && (
+              <span className={`ml-2 font-normal tabular-nums ${HINT}`}>
+                {x.picked(checking.length, data.project_domains.length)}
+              </span>
+            )}
+          </div>
           {data.project_domains.length === 0 ? (
             <p className={HINT}>{x.noDomains}</p>
           ) : (
@@ -171,7 +193,7 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
                 {x.allDomains}
               </label>
               <div className="flex flex-wrap items-center gap-1.5">
-                {data.project_domains.map(d => {
+                {shown.map(d => {
                   const on = all || chosen.includes(d);
                   const amp = data.amp[d] ?? [];
                   return (
@@ -190,6 +212,7 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
                   );
                 })}
               </div>
+              {more}
               <p className={HINT}>
                 {checking.length === 0 ? x.noneChosen : all ? x.allHint : x.domainsHint}
               </p>

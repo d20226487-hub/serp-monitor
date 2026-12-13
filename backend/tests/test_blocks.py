@@ -5,8 +5,8 @@ by each proxy")."""
 from datetime import datetime
 
 from app.blocks import (
-    DEMO_NOT_PASS, NOT_PASS, PASS, UNCHECKED, amp_rows, counts, demo_statuses, in_serps, kind_of,
-    not_passing, ordered, overview_list, period_rows, proxies_by_geo,
+    DEMO_NOT_PASS, NOT_PASS, PASS, UNCHECKED, amp_rows, counts, demo_statuses, engines_read, in_serps,
+    kind_of, not_passing, ordered, overview_list, period_rows, proxies_by_geo,
 )
 from app.proxy_checker import add_amp, read_answer
 
@@ -473,3 +473,41 @@ class TestOverviewListHasTodaysAmpDomainsOnly:
     def test_no_amp_domains_today_no_amp_rows(self):
         got = overview_list([self.check("amp-shown.example", "zazino.kg")], self.STANDING, set())
         assert got["amp_rows"] == [] and got["amp_checked"] == 0
+
+    def test_how_many_earlier_ones_did_not_pass_is_said(self):
+        checks = [self.check("amp-today.example", "site-one.example"), self.check("amp-yesterday.example", "site-one.example"),
+                  {**self.check("amp-older.example", "site-one.example"), "statuses": {"KG - Provider A": "PASS"}}]
+        assert overview_list(checks, self.STANDING, {"amp-today.example"})["amp_earlier"] == 1
+
+
+class TestWhatAnEnginesEmptyListMeans:
+    """User, 2026-12-13: no blocked domain in Google read as if Google's SERPs
+    had never been loaded."""
+
+    DOWN = {"KZ - Provider A": "FAIL"}
+    OK = {"KZ - Provider A": "PASS"}
+
+    def engines(self, positions, checks=(), geos=("KZ",)):
+        standing = {(r["geo"], r["domain"]): r for r in in_serps(positions, list(geos))}
+        return overview_list(list(checks), standing, set(), engines_read(positions, list(geos)))["engines"]
+
+    def serp(self, engine, hits, geo="kz"):
+        return {"engine": engine, "country_code": geo, "rows": [{"keyword": "casino", "checked_at": MON, "hits": hits}]}
+
+    def test_no_serp_was_loaded(self):
+        got = self.engines({"serps": []})
+        assert got == {e: {"read": False, "in_serps": 0, "checked": 0} for e in ("google", "yandex")}
+
+    def test_loaded_and_none_of_ours_in_it(self):
+        got = self.engines({"serps": [self.serp("google", [])]})
+        assert got["google"] == {"read": True, "in_serps": 0, "checked": 0} and not got["yandex"]["read"]
+
+    def test_ours_in_it_checked_or_not(self):
+        hits = [{"domain": "one.example", "position": 1}, {"domain": "two.example", "position": 2},
+                {"domain": "amp.example", "position": 3, "amp_of": "one.example"}]
+        check = {"geo": "KZ", "domain": "one.example", "main_domain": None, "statuses": self.OK, "checked_at": TUE}
+        assert self.engines({"serps": [self.serp("google", hits)]}, [check])["google"] == {
+            "read": True, "in_serps": 2, "checked": 1}
+
+    def test_a_country_the_project_does_not_work_in_is_not_a_loaded_serp(self):
+        assert not self.engines({"serps": [self.serp("google", [], geo="de")]})["google"]["read"]

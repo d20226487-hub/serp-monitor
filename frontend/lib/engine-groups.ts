@@ -10,7 +10,7 @@
 // or shown by a SERP older than the lookup) is listed apart: it belongs to
 // neither.
 
-import { BlockRow } from "@/lib/api";
+import { BlockRow, EngineCheck } from "@/lib/api";
 
 /** Always shown, in this order, even when empty: "none in Yandex" is an answer. */
 export const MAIN_ENGINES = ["google", "yandex"] as const;
@@ -60,6 +60,21 @@ export function byEngine(rows: BlockRow[]): { groups: EngineGroup[]; nowhere: Bl
     groups: [...groups].map(([engine, list]) => ({ engine, rows: list.sort(byTrouble) })),
     nowhere,
   };
+}
+
+/** Why an engine's list of blocked domains is empty (user, 2026-12-13: with
+ *  nothing blocked, "none in this engine's SERPs" read as if its SERPs had
+ *  never been loaded):
+ *
+ *   notRead     — no SERP of it was read around the period;
+ *   noneOfOurs  — its SERPs were, and show none of the project's domains;
+ *   notChecked  — they show some, and no proxy reported on any in the period;
+ *   allPass     — the ones checked all pass. */
+export type EmptyEngine = "notRead" | "noneOfOurs" | "notChecked" | "allPass";
+export function whyEmpty(e: EngineCheck | undefined): EmptyEngine {
+  if (!e?.read) return "notRead";
+  if (e.in_serps === 0) return "noneOfOurs";
+  return e.checked === 0 ? "notChecked" : "allPass";
 }
 
 /** Where else a row's domain stands, for the note under its position:

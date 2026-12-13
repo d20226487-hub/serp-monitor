@@ -172,6 +172,9 @@ export type ProjectAmpDomains = {
   }[];
 };
 
+/** The AMP domains the project's sites had in a period, the latest first. */
+export type ProjectAmpHistory = { rows: { domain: string; amp_domain: string; period: AmpPeriod }[] };
+
 /** The Blocks tab: one of the project's domains, in one country.
  *  `kind` only orders and filters the rows — it is never shown as a label:
  *  what is shown is each proxy's own status. */
@@ -187,6 +190,8 @@ export type BlockRow = {
   own_standing?: boolean;
   /** On an AMP row: when the rotator named it as its site's AMP domain. */
   amp_period?: AmpPeriod | null;
+  /** On an AMP row: today's — the one the rotator named last — not an earlier one. */
+  amp_current?: boolean;
   kind: BlockKind;
   /** Proxy → status, as the Proxy Checker gave them ({"KG - Provider B": "PASS"}).
    *  null while no proxy has reported. */
@@ -222,6 +227,8 @@ export type BlockRow = {
 /** A result on a positions row that is not the project's — a competitor. */
 export type PageRival = { position: number; domain: string; url: string | null };
 
+export type EngineCheck = { read: boolean; in_serps: number; checked: number };
+
 export type ProjectFailing = {
   /** How many of the project's domains, and how many of today's AMP domains,
    *  some proxy reported on inside the period. Earlier AMP domains are left
@@ -231,6 +238,12 @@ export type ProjectFailing = {
   /** In the SERPs around then, and not reported on inside the period. */
   unchecked: number;
   has_amp: boolean;
+  /** Earlier AMP domains that did not pass: left out of `amp_rows`. */
+  amp_earlier: number;
+  /** Per search engine, what an empty list means: whether any of its SERPs was
+   *  read around the period, how many of the project's domains they show, and
+   *  how many of those some proxy reported on inside the period. */
+  engines: Record<string, EngineCheck>;
   /** A row's standing (best position and so on) is null when no SERP on
    *  record around the period shows the domain. */
   rows: BlockRow[];
@@ -1176,6 +1189,10 @@ export const api = {
   fetchAmpEndpoint: (id: number) =>
     req<AmpRotatorState>(`/settings/tools/amp-rotator/endpoints/${id}/fetch`, { method: "POST" }),
   getProjectAmpDomains: (id: number) => req<ProjectAmpDomains>(`/projects/${id}/amp-domains`),
+  getProjectAmpHistory: (id: number, range: { start: string; end: string }) =>
+    req<ProjectAmpHistory>(
+      `/projects/${id}/amp-domains/history?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`,
+    ),
   refreshProjectAmpDomains: (id: number) =>
     req<ProjectAmpDomains>(`/projects/${id}/amp-domains/refresh`, { method: "POST" }),
   /** A file, so multipart and not the JSON helper above. The uploader's

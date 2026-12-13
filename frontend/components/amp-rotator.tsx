@@ -1,12 +1,17 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { api, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAmpDomains } from "@/lib/api";
+import { api, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAmpDomains, ProjectAmpHistory } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle, inputClass } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { endpointState, isToday, notSwitched } from "@/lib/amp-today";
 import { localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
+import { RangePicker } from "@/components/range-picker";
+import { useFirstRows } from "@/components/first-rows";
+import { ampNotTodays, ampPeriodText } from "@/lib/amp-period";
+import { RangePreset, customRange, rangeFor, toInputValue, toQuery } from "@/lib/date-range";
+import { useHoldPlace } from "@/lib/session-state";
 
 /**
  * AMP Rotator (user, 2026-10-13): "get today's AMP domain of each domain per
@@ -22,7 +27,9 @@ import { localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
  *     made configurable"). A project may have more than one — a rotator
  *     serves only its own sites.
  * - Each project's page shows what its endpoints answered: its domains and
- *   the AMP domain of each today.
+ *   the AMP domain of each today — or, for another period, every AMP domain
+ *   they had in it (user, 2026-12-13: "add the date widget, so the user can
+ *   see the last AMPs").
  *
  * What is asked and how the answer is kept is the backend's business — see
  * backend/app/amp_rotator.py.
@@ -387,16 +394,85 @@ export function AmpRotatorSettings({ onError }: { onError: (msg: string | null) 
 /* A project's page                                                     */
 /* ------------------------------------------------------------------ */
 
+/** Every AMP domain the project's sites had in a period, the latest first. */
+function AmpHistoryTable({ rows }: { rows: ProjectAmpHistory["rows"] }) {
+  const { t } = useT();
+  const x = t.tools.ampRotator;
+  const { shown, more } = useFirstRows(rows);
+  if (rows.length === 0) return <Empty>{x.periodEmpty}</Empty>;
+  return (
+    <div>
+      <div className="max-h-96 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
+        <table className="w-full text-sm">
+          <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900">
+            <tr>
+              <th className={TH}>{x.col.domain}</th>
+              <th className={TH}>{x.periodCol.amp}</th>
+              <th className={TH}>{x.periodCol.when}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+            {shown.map(r => (
+              <tr key={`${r.domain}|${r.amp_domain}`}>
+                <td className={`${TD} break-all font-mono text-xs`}>{r.domain}</td>
+                <td className={`${TD} break-all font-mono text-xs font-semibold`}>{r.amp_domain}</td>
+                <td className={`${TD} whitespace-nowrap text-xs tabular-nums ${
+                  ampNotTodays(r.period)
+                    ? "font-semibold text-amber-700 dark:text-amber-400"
+                    : "text-slate-600 dark:text-slate-400"
+                }`}>{ampPeriodText(r.period, t.positions.ampSince, t.positions.ampBefore)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {more}
+    </div>
+  );
+}
+
 export function ProjectAmpCard({ projectId }: { projectId: number }) {
   const { t } = useT();
   const x = t.tools.ampRotator;
   const [data, setData] = useState<ProjectAmpDomains | null>(null);
+  // "Today" is the rotators' latest answer, with what is wrong with it; any
+  // other period is the history. Not kept, unlike the page's other periods:
+  // the card always opens on today's (user, 2026-12-13: "It always should
+  // display today's AMPs after reloads").
+  const [preset, setPreset] = useState<RangePreset>("today");
+  const [from, setFrom] = useState(() => toInputValue(new Date()));
+  const [to, setTo] = useState(() => toInputValue(new Date()));
+  const [history, setHistory] = useState<ProjectAmpHistory | null>(null);
+  const holdPlace = useHoldPlace();
+  const today = preset === "today";
+  // null while a custom range is half-typed, which is the signal not to query.
+  const range = useMemo(
+    () => (preset === "custom" ? customRange(from, to) : rangeFor(preset)),
+    [preset, from, to],
+  );
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     api.getProjectAmpDomains(projectId).then(setData).catch(e => setErr(e?.message ?? String(e)));
   }, [projectId]);
+
+  // Read again after "Fetch now" as well (`data`): it may have added a day.
+  useEffect(() => {
+    if (today || !range || !data) return;
+    let stale = false;
+    api.getProjectAmpHistory(projectId, toQuery(range))
+      .then(next => { if (!stale) { setHistory(next); setErr(null); } })
+      .catch(e => { if (!stale) setErr(e?.message ?? String(e)); });
+    return () => { stale = true; };
+  }, [projectId, today, range, data]);
+
+  // The page must not move under the chips when the table gets shorter.
+  function pickPeriod(next: RangePreset) {
+    holdPlace();
+    setHistory(null);
+    setPreset(next);
+  }
 
   async function refresh() {
     setBusy(true); setErr(null);
@@ -427,9 +503,14 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
 
   return (
     <Card
-      title={<SectionTitle icon="refresh" count={data.rows.length}>{x.projectTitle}</SectionTitle>}
+      title={
+        <SectionTitle icon="refresh" count={today ? data.rows.length : history?.rows.length}>
+          {today ? x.projectTitle : x.periodTitle}
+        </SectionTitle>
+      }
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <RangePicker preset={preset} onPreset={pickPeriod} from={from} onFrom={setFrom} to={to} onTo={setTo} />
           {latest && <span className={HINT}>{x.fetchedAt(shortTime(latest))}</span>}
           <Button size="sm" disabled={busy} onClick={refresh}>
             <Icon name="refresh" className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
@@ -440,21 +521,22 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
     >
       <div className="space-y-3">
         <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-          {x.projectHelp}{" "}
+          {today ? x.projectHelp : x.periodHelp}{" "}
           <Link href="/settings#tools" className="underline">{x.settingsLink}</Link>
         </p>
         {err && <Callout tone="bad" icon="alert">{err}</Callout>}
-        {failed.map(e => (
+        {!today && !range && <Callout tone="warn" icon="alert">{t.positions.badRange}</Callout>}
+        {today && failed.map(e => (
           <Callout key={e.id} tone="bad" icon="alert">
             {x.projectFailed(e.url, shortTime(e.fetched_at))} {e.error}
           </Callout>
         ))}
-        {notAsked.map(e => (
+        {today && notAsked.map(e => (
           <Callout key={e.id} tone="neutral" icon="clock">
             {x.projectNotToday(e.url, shortTime(e.fetched_at), e.next_run ? shortTime(e.next_run) : null)}
           </Callout>
         ))}
-        {sameAsBefore.length > 0 && (
+        {today && sameAsBefore.length > 0 && (
           <Callout tone="warn" icon="alert">
             {x.projectNotSwitched(
               sameAsBefore.length,
@@ -462,7 +544,9 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
             )}
           </Callout>
         )}
-        {data.rows.length === 0 ? (
+        {!today ? (
+          range && history && <AmpHistoryTable rows={history.rows} />
+        ) : data.rows.length === 0 ? (
           <Empty>{never ? x.projectNever : x.projectEmpty}</Empty>
         ) : (
           <div className="max-h-96 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">

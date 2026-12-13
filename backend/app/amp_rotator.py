@@ -415,6 +415,33 @@ def amp_periods(db, project: Project) -> dict[str, AmpPeriod]:
     return periods([tuple(r) for r in rows], list(project.domains or []), current)
 
 
+def named_between(db, project: Project, start: datetime | None, end: datetime | None) -> list[dict]:
+    """The AMP domains the project's sites had in a period (user, 2026-12-13:
+    "add the date widget, so the user can see the last AMPs"): one row per
+    (site, AMP domain) whose days touch [start, end), the latest first.
+
+    The days are the ones a rotator NAMED it on (AmpPeriod); one still named
+    by the latest answer runs on to now. One from an AMP config is known only
+    as "before" a day, and is listed for a period that holds that day."""
+    mine = {clean_host(d): d for d in project.domains or [] if clean_host(d)}
+    current = {(d, h) for d, h in db.query(AmpDomain.domain, AmpDomain.amp_domain)
+               .filter(AmpDomain.project_id == project.id).all()}
+    now = utcnow()
+    found = []
+    for s in db.query(AmpDomainSeen).filter(AmpDomainSeen.project_id == project.id).all():
+        owner = mine.get(s.domain)
+        if owner is None or s.amp_domain in mine:
+            continue
+        live = (s.domain, s.amp_domain) in current
+        last = max(now, s.last_seen) if live else s.last_seen
+        if (end is not None and s.first_seen >= end) or (start is not None and last < start):
+            continue
+        found.append((last, s.first_seen, AmpPeriod(owner, s.first_seen, s.last_seen, live, s.source), s.amp_domain))
+    found.sort(key=lambda f: (f[2].domain, f[3]))
+    found.sort(key=lambda f: (f[0].date(), f[1].date()), reverse=True)
+    return [{"domain": p.domain, "amp_domain": host, "period": as_dates(p)} for _last, _first, p, host in found]
+
+
 def amp_hosts(db, project: Project) -> dict[str, str]:
     """AMP host → the project domain it is, or was, the AMP domain of: every
     one a rotator has named for this project. What the positions tables count
