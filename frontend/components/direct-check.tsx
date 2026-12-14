@@ -3,30 +3,24 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { api, DirectCheck } from "@/lib/api";
 import { useT } from "@/lib/i18n";
-import { Button, Callout, Card, Pill, SectionTitle, Switch, serverTime } from "@/components/ui";
+import { Button, Callout, Card, SectionTitle, serverTime } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { FIRST_ROWS, useFirstRows } from "@/components/first-rows";
 import { SendingNote, useWhileSending } from "@/components/proxy-checker";
 
 /**
- * Checking chosen domains for blocks on a timer, whether or not any SERP was
- * checked (user, 2026-10-26: "check the domains for blocks even when the SERP
- * was not checked … When the settings is on, let the user select which domains
- * to check in a specified interval (they can select or choose all). The GEOs
- * will be taken from the Project GEOs if specified").
+ * Checking chosen domains for blocks now, whether or not any SERP shows them
+ * (user, 2026-10-26: "check the domains for blocks even when the SERP was not
+ * checked"; "I meant check now"). Which domains and which of the project's
+ * GEOs — all by default. The answers land in the Blocks table above like any
+ * other. What was checked is picked again the next time.
  *
- * Which domains and which of the project's GEOs — "all" by default, which
- * also covers ones added to the project later (user, 2026-10-26: "Let the user
- * choose GEOs as well") — and, with the timer on, how often. The answers land
- * in the Blocks table above like any other. Nothing changes until "Save".
+ * It had a timer until 2026-12-13, when the scheduled checks on the Overview
+ * (check-groups.tsx) replaced it.
  *
  * A project can have hundreds of domains: the first 50 are shown, the rest
- * behind a button (user, 2026-12-13). The saved picks then come first and the
- * number picked is said, so that nothing is switched on out of sight.
- *
- * "Check now" sends the domains picked here once, whether or not the timer is
- * on and whether or not the choice is saved (user, asked for "a one-time
- * check": "I meant check now").
+ * behind a button (user, 2026-12-13). The ones picked the last time then come
+ * first and the number picked is said, so that nothing is sent out of sight.
  */
 
 const CHIP = "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs transition";
@@ -47,8 +41,6 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
   const x = t.tools.direct;
   const p = t.tools.project;
   const [data, setData] = useState<DirectCheck | null>(null);
-  const [enabled, setEnabled] = useState(false);
-  const [hours, setHours] = useState(24);
   const [all, setAll] = useState(true);
   // The domains switched on, while "all" is not. Unticking "all" starts from
   // none (user, 2026-10-26: "When this box is not on, none of the domains
@@ -59,12 +51,11 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
   const [chosenGeos, setChosenGeos] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [stopped, setStopped] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   function take(next: DirectCheck) {
     setData(next);
-    setEnabled(next.enabled);
-    setHours(next.hours);
     setAll(next.domains === null);
     setChosen(next.domains ?? []);
     setAllGeos(next.geos === null);
@@ -91,13 +82,8 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
 
   if (!data) return err ? <Callout tone="bad" icon="alert">{err}</Callout> : null;
 
-  const differs = (a: string[], b: string[]) => a.length !== b.length || a.some(v => !b.includes(v));
-  const dirty = enabled !== data.enabled || hours !== data.hours
-    || all !== (data.domains === null) || (!all && differs(chosen, data.domains ?? []))
-    || allGeos !== (data.geos === null) || (!allGeos && differs(chosenGeos, data.geos ?? []));
   const checking = all ? data.project_domains : data.project_domains.filter(d => chosen.includes(d));
   const checkingGeos = allGeos ? data.project_geos : data.project_geos.filter(g => chosenGeos.includes(g));
-  const next = serverTime(data.next_run);
   const last = serverTime(data.last_at);
   const toggle = (d: string) => {
     setChosen(chosen.includes(d) ? chosen.filter(c => c !== d) : [...chosen, d]);
@@ -108,25 +94,12 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
     setMsg(null);
   };
 
-  async function save() {
-    setBusy(true); setMsg(null); setErr(null);
-    try {
-      take(await api.saveDirectCheck(projectId, {
-        enabled, hours, domains: all ? null : checking, geos: allGeos ? null : checkingGeos,
-      }));
-      setMsg(t.common.saved);
-    } catch (e: any) {
-      setErr(e?.message ?? "Save failed");
-    } finally { setBusy(false); }
-  }
-
   async function checkNow() {
-    setBusy(true); setMsg(null); setErr(null);
+    setBusy(true); setMsg(null); setErr(null); setStopped(false);
     try {
       const res = await api.runDirectCheck(projectId, all ? null : checking, allGeos ? null : checkingGeos);
-      // The answer carries the saved setting; what is picked here but not
-      // saved yet stays picked.
       setData(res);
+      setStopped(res.stopped);
       onChanged?.();
       setMsg(res.sent.length === 0
         ? p.nothingToSend
@@ -137,34 +110,9 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
   }
 
   return (
-    <Card
-      title={<SectionTitle icon="clock">{x.title}</SectionTitle>}
-      actions={
-        data.enabled
-          ? <Pill tone="good" icon="check">{x.every(data.hours)}</Pill>
-          : <Pill tone="neutral" icon="dash">{x.off}</Pill>
-      }
-    >
+    <Card title={<SectionTitle icon="play">{x.title}</SectionTitle>}>
       <div className="space-y-4">
         <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">{x.help}</p>
-
-        <label className="flex items-center gap-3 text-sm font-medium">
-          <Switch checked={enabled} onChange={on => { setEnabled(on); setMsg(null); }} label={x.toggle} />
-          {x.toggle}
-        </label>
-
-        {enabled && (
-          <div className="space-y-2">
-            <div className="text-sm font-medium">{x.howOften}</div>
-            <select
-              value={hours}
-              onChange={e => { setHours(Number(e.target.value)); setMsg(null); }}
-              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-            >
-              {data.hours_choices.map(h => <option key={h} value={h}>{x.every(h)}</option>)}
-            </select>
-          </div>
-        )}
 
         <div className="space-y-2">
           <div className="text-sm font-medium">
@@ -265,8 +213,8 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="primary" size="sm" disabled={busy || !dirty} onClick={save}>{t.common.save}</Button>
           <Button
+            variant="primary"
             size="sm"
             disabled={busy || !data.connected || checking.length === 0 || checkingGeos.length === 0
               || data.sending.length > 0}
@@ -278,10 +226,10 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
           </Button>
           {msg && <span className="text-sm text-slate-700 dark:text-slate-300">{msg}</span>}
         </div>
+        {stopped && <Callout tone="warn" icon="alert">{x.stopped}</Callout>}
         <p className={HINT}>
-          {enabled ? x.onHint(x.every(hours)) : x.offHint}
-          {data.enabled && !dirty && next && <> {x.nextRun(next.toLocaleString())}</>}
-          {last && <> {x.lastAt(last.toLocaleString())}</>}
+          {last && <>{x.lastAt(last.toLocaleString())} </>}
+          {x.onTimer}
         </p>
         {!data.connected && (
           <p className={HINT}>

@@ -29,6 +29,8 @@ export type ProjectContents = {
   clusters: number;
   notes: boolean;
   amp_history: number;
+  amp_stats: number;
+  check_groups: number;
   answers: number;
   sends: number;
 };

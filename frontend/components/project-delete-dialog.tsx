@@ -58,6 +58,7 @@ export function ProjectDeleteDialog({ name, days, contents, forever, onConfirm, 
   const paused = [
     ...c.scheduled_jobs.map(j => x.pausedJob(j)),
     ...(c.sends_on_schedule ? [x.pausedSends] : []),
+    ...(c.check_groups > 0 ? [x.pausedGroups(c.check_groups)] : []),
     ...(c.amp_endpoints > 0 ? [x.pausedAmp(c.amp_endpoints)] : []),
   ];
   const lost = [
@@ -68,6 +69,8 @@ export function ProjectDeleteDialog({ name, days, contents, forever, onConfirm, 
     x.lostSettings,
     ...(c.amp_endpoints > 0 ? [x.lostAmp(c.amp_endpoints)] : []),
     ...(c.amp_history > 0 ? [x.lostAmpHistory(c.amp_history)] : []),
+    ...(c.amp_stats > 0 ? [x.lostAmpStats(c.amp_stats)] : []),
+    ...(c.check_groups > 0 ? [x.lostGroups(c.check_groups)] : []),
     ...(c.answers > 0 ? [x.lostAnswers(c.answers)] : []),
     ...(c.sends > 0 ? [x.lostSends(c.sends)] : []),
   ];

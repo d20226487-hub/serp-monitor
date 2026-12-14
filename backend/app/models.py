@@ -72,19 +72,21 @@ class Project(Base):
     # keywords are plain strings, and a keyword in two jobs is one keyword of
     # the project. NULL / empty: the project has no clusters.
     keyword_clusters: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    # Chosen domains sent to the Proxy Checker on a timer, whether or not any
-    # SERP showed them (see proxy_checker.direct_to_send). Off until switched
-    # on, on the project's Blocks tab.
+    # "Check now" on the Blocks tab: what it last checked, picked again when the
+    # page is opened (see proxy_checker.direct_to_send). It had a timer until
+    # 2026-12-13, when the scheduled checks (group_checks.py) took its place;
+    # enabled, hours and since are that timer's, and read by nothing.
     direct_check_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
-    #: Every how many hours (one of proxy_checker.DIRECT_HOURS).
     direct_check_hours: Mapped[int] = mapped_column(Integer, default=24)
     #: Which of the project's domains. NULL = all of them, also ones added later.
     direct_check_domains: Mapped[list | None] = mapped_column(JSON, nullable=True)
     #: Which of the project's GEOs. NULL = all of them, also ones added later.
     direct_check_geos: Mapped[list | None] = mapped_column(JSON, nullable=True)
-    #: When the timer was set (naive UTC): the checks fall at this moment plus
-    #: whole intervals, so a restart of the app does not move them.
     direct_check_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The GEOs its AMP domains are followed in for the Stats tab (amp_stats.py):
+    # {"KZ": "2026-12-13T04:00:00"}, each with the moment it was chosen — AMP
+    # domains named before that are not followed there. NULL / {}: none.
+    amp_stats_geos: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     #: When it was put in the trash (naive UTC); NULL: it is not there. See
     #: trash.py, and live_projects.py for what "in the trash" hides.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -307,7 +309,8 @@ class ToolDelivery(Base):
     project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
     run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    #: "after_run" | "daily" | "manual"
+    #: "after_run" | "daily" | "manual" | "direct_manual" | "group_check" |
+    #: "amp_stats"; "direct" on old rows (a timer there was).
     trigger: Mapped[str] = mapped_column(String(16))
     geo: Mapped[str] = mapped_column(String(8))
     domains: Mapped[list] = mapped_column(JSON, default=list)
@@ -460,6 +463,144 @@ class AmpDomainSeen(Base):
     #: the AMP domain that came after it was first named: it was the site's
     #: AMP domain BEFORE then, nobody can say since when.
     source: Mapped[str] = mapped_column(String(16), default="rotator")
+
+
+class AmpStatTrack(Base):
+    """One AMP domain followed in one country until it is blocked there: what
+    the Stats tab counts. See amp_stats.py for the steps and their rules."""
+    __tablename__ = "amp_stat_tracks"
+    __table_args__ = (UniqueConstraint("project_id", "geo", "amp_domain", name="uq_amp_stat_tracks"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, index=True)
+    geo: Mapped[str] = mapped_column(String(8))
+    amp_domain: Mapped[str] = mapped_column(String(255), index=True)
+    main_domain: Mapped[str] = mapped_column(String(255))
+    #: Since when a rotator names it (naive UTC, like every time here).
+    amp_since: Mapped[datetime] = mapped_column(DateTime)
+    #: "checking" | "paused" | "blocked" | "survived" | "dismissed"
+    status: Mapped[str] = mapped_column(String(16), default="checking", index=True)
+    #: What its next check is: "regular" | "recheck" | "confirm".
+    stage: Mapped[str] = mapped_column(String(16), default="regular")
+    #: The status it was dismissed from, to go back to.
+    dismissed_from: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: Owed a check that was not answered yet.
+    due: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: Periods it was checked in.
+    periods: Mapped[int] = mapped_column(Integer, default=0)
+    first_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: Of the last answer: the operators that failed, and all of them.
+    last_failed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The first of the failed checks it is being confirmed on.
+    series_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    blocked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: "checks" | "user"
+    blocked_by: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: The period whose check never got an answer; NULL once one came since.
+    missed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AmpStatEvent(Base):
+    """What happened to a followed AMP domain, in order: each answered check
+    with every operator's status, each period that got no answer, and what the
+    user decided. The history page is these rows."""
+    __tablename__ = "amp_stat_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    track_id: Mapped[int] = mapped_column(Integer, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: A check: "regular" | "recheck" | "confirm". No answer: "missed". The
+    #: user: "continue" | "block" | "dismiss" | "restore".
+    kind: Mapped[str] = mapped_column(String(16))
+    #: What it led to: the status after it, or "false_alarm" / "failed" / "ok".
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    statuses: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    failed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(400), nullable=True)
+
+
+class CheckGroup(Base):
+    """A named group of domains checked for blocks on a timer, with what was
+    learned of their AMP domains. The domains need not be the project's. See
+    group_checks.py."""
+    __tablename__ = "check_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    #: [{"domain", "money": bool, "amp": entered by hand or null}], as pasted.
+    domains: Mapped[list] = mapped_column(JSON, default=list)
+    geos: Mapped[list] = mapped_column(JSON, default=list)
+    #: Every how many hours, counted from `since` (naive UTC), the first check.
+    hours: Mapped[int] = mapped_column(Integer)
+    since: Mapped[datetime] = mapped_column(DateTime)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: When its time was last set, or it was resumed: no check is made for a
+    #: moment before that.
+    armed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: The moment last checked for.
+    last_moment: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: Domain → what was last found of its AMP domain (amphtml.look).
+    amps: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    amps_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class CheckGroupRun(Base):
+    """One check of a group, with its domains and their AMP domains as they
+    were then."""
+    __tablename__ = "check_group_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(Integer, index=True)
+    project_id: Mapped[int] = mapped_column(Integer, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    geos: Mapped[list] = mapped_column(JSON, default=list)
+    domains: Mapped[list] = mapped_column(JSON, default=list)
+    amps: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    #: The requests it takes, those made, and those refused or not answered.
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    #: Why it ended early: "refused" | "paused" | "not_connected" | "restart" |
+    #: "error". NULL: it did not.
+    stopped: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: The last refusal, in the Proxy Checker's words.
+    error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    #: How many domain-GEO pairs some operator did not pass, for the list of
+    #: checks. NULL: nothing was answered, or it is not finished.
+    blocked: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: And how many of those are a money domain, or its AMP domain.
+    blocked_money: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: How many domains, AMP ones too, there is no answer about in some GEO.
+    #: NULL: it is not finished, or predates the count.
+    unanswered: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: When those are asked about again by themselves, and the causes that had
+    #: such a retry, planned ones too: "restart", "refused", each once.
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    retries: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+
+class CheckGroupAnswer(Base):
+    """What each operator said of one domain in one country, in one check."""
+    __tablename__ = "check_group_answers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(Integer, index=True)
+    project_id: Mapped[int] = mapped_column(Integer, index=True)
+    geo: Mapped[str] = mapped_column(String(8))
+    domain: Mapped[str] = mapped_column(String(255))
+    #: Set when it was checked as this domain's AMP domain.
+    main_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    statuses: Mapped[dict] = mapped_column(JSON, default=dict)
+    checked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class RunUrlMetric(Base):

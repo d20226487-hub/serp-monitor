@@ -12,9 +12,11 @@ from .db import Base, SessionLocal, engine
 from .models import SavedLocation
 from .amp_rotator import catch_up as amp_rotator_catch_up
 from .amp_rotator import remember_current as amp_rotator_remember_current
+from .amp_stats import resume as amp_stats_resume
+from .group_checks import resume as group_checks_resume
 from .provider_locations import warm_up as warm_up_locations
 from .routers import (
-    amp_rotator as amp_rotator_router, errors, export, jobs, keyword_volumes, locations, project_positions,
+    amp_rotator as amp_rotator_router, amp_stats as amp_stats_router, errors, export, group_checks as group_checks_router, jobs, keyword_volumes, locations, project_positions,
     projects, runs, serp_upload, settings as settings_router, tools, trash as trash_router,
 )
 from .scheduler import (
@@ -125,8 +127,7 @@ def _migrate_sqlite_columns() -> None:
         ("projects", "proxy_checker_time", "VARCHAR(5)"),
         ("projects", "geos", "JSON"),
         ("projects", "proxy_checker_geos", "JSON"),
-        # Checking chosen domains on a timer, without a SERP. Off for every
-        # project until switched on.
+        # "Check now", and the timer it had (read by nothing now).
         ("projects", "direct_check_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
         ("projects", "direct_check_hours", "INTEGER NOT NULL DEFAULT 24"),
         ("projects", "direct_check_domains", "JSON"),
@@ -197,6 +198,14 @@ def _migrate_sqlite_columns() -> None:
         ("run_queries", "attempts", "INTEGER"),
         # Domains the user wrote with www., for the AMP rotator request only.
         ("projects", "www_domains", "JSON"),
+        # The GEOs its AMP domains are followed in (amp_stats.py).
+        ("projects", "amp_stats_geos", "JSON"),
+        # What a scheduled check found, in one number (group_checks.py).
+        ("check_group_runs", "blocked", "INTEGER"),
+        ("check_group_runs", "blocked_money", "INTEGER"),
+        ("check_group_runs", "unanswered", "INTEGER"),
+        ("check_group_runs", "retry_at", "DATETIME"),
+        ("check_group_runs", "retries", "JSON"),
         # In the trash since; NULL = not in it.
         ("projects", "deleted_at", "DATETIME"),
     ]
@@ -216,10 +225,19 @@ def _migrate_sqlite_columns() -> None:
             existing = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
             if column not in existing:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+        # The timers of the checks without a SERP, which the scheduled checks
+        # replaced: what they called is gone.
+        if list(conn.execute(text("PRAGMA table_info(apscheduler_jobs)"))):
+            conn.execute(text("DELETE FROM apscheduler_jobs WHERE id LIKE 'direct-check-%'"))
         # The failed sends alone, by when: the Errors page and the header's
         # count look for them all the time, and a send's row is wide.
         conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_tool_deliveries_failed ON tool_deliveries (sent_at) WHERE ok IS 0"))
+        # Declared in models.py, but a column added to an old table gets no
+        # index with it: an old database had neither of these.
+        for table, column in (("results", "shown_host"), ("jobs", "project_id")):
+            if any(row[1] == column for row in conn.execute(text(f"PRAGMA table_info({table})"))):
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{column} ON {table} ({column})"))
         for table, column, value in backfills:
             existing = {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}
             if column in existing:
@@ -282,6 +300,11 @@ async def lifespan(_: FastAPI):
     # An AMP Rotator endpoint whose daily fetch came due while the app was not
     # running: the scheduler cannot fire a tick it was not there for.
     amp_rotator_catch_up()
+    # The same for the AMP statistics: a check it was not there for, or one a
+    # restart cut short.
+    amp_stats_resume()
+    # And for the scheduled checks, with their timers.
+    group_checks_resume()
     try:
         yield
     finally:
@@ -309,6 +332,8 @@ app.include_router(project_positions.router)
 app.include_router(tools.router)
 app.include_router(errors.router)
 app.include_router(amp_rotator_router.router)
+app.include_router(amp_stats_router.router)
+app.include_router(group_checks_router.router)
 app.include_router(serp_upload.router)
 app.include_router(runs.router)
 app.include_router(export.router)

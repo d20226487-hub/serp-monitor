@@ -1,7 +1,9 @@
+import type { CheckGroupIn, CheckGroupResult, CheckGroups } from "./check-groups";
 import type { AmpPeriod } from "@/lib/amp-period";
 import type { OpportunityFormula } from "@/lib/opportunity";
 import type { ErrorDetail, ErrorGroup } from "@/lib/error-list";
 import type { ProjectContents } from "@/lib/project-trash";
+import type { AmpStatAction, AmpStatAlerts, AmpStatHistory, AmpStats, AmpStatsSetting } from "@/lib/amp-stats";
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE || "/api";
 
@@ -329,24 +331,19 @@ export type ProjectProxyChecker = {
   sending: SendInProgress[];
 };
 
-/** Checking chosen domains for blocks every `hours`, without a SERP. */
+/** "Check now": chosen domains checked for blocks once, without a SERP. */
 export type DirectCheck = {
-  enabled: boolean;
-  hours: number;
-  /** The intervals offered, in hours. */
-  hours_choices: number[];
   project_domains: string[];
-  /** Which are checked. null = all of them, also ones added later. */
+  /** Which were checked the last time, to be picked again. null = all. */
   domains: string[] | null;
   /** The project's GEOs, or — `geos_set` false — the countries its jobs
    *  check, standing in until they are set. */
   project_geos: string[];
   geos_set: boolean;
-  /** Which of them are checked. null = all, also ones added later. */
+  /** Which of them were checked the last time. null = all. */
   geos: string[] | null;
   /** Domain → its AMP domain(s) of the day, which go with it. */
   amp: Record<string, string[]>;
-  next_run: string | null;
   last_at: string | null;
   connected: boolean;
   /** The project's sends running now, of any kind. */
@@ -1234,15 +1231,50 @@ export const api = {
   sendProjectProxyChecker: (id: number) =>
     req<ProjectProxyChecker & { sent: ToolDelivery[] }>(`/projects/${id}/proxy-checker/send`, { method: "POST" }),
   getDirectCheck: (id: number) => req<DirectCheck>(`/projects/${id}/direct-check`),
-  saveDirectCheck: (
-    id: number, body: { enabled: boolean; hours: number; domains: string[] | null; geos: string[] | null },
-  ) =>
-    req<DirectCheck>(`/projects/${id}/direct-check`, { method: "PUT", body: JSON.stringify(body) }),
-  /** Check these domains in these GEOs once, now (null = all), whatever the timer. */
+  /** Check these domains in these GEOs once, now (null = all). `stopped`: the
+   *  Proxy Checker refused several requests in a row, and the rest was not sent. */
   runDirectCheck: (id: number, domains: string[] | null, geos: string[] | null) =>
-    req<DirectCheck & { sent: ToolDelivery[] }>(`/projects/${id}/direct-check/run`, {
+    req<DirectCheck & { sent: ToolDelivery[]; stopped: boolean }>(`/projects/${id}/direct-check/run`, {
       method: "POST", body: JSON.stringify({ domains, geos }),
     }),
+  // The scheduled checks: the groups, and what one check found.
+  getCheckGroups: (id: number) => req<CheckGroups>(`/projects/${id}/check-groups`),
+  createCheckGroup: (id: number, body: CheckGroupIn) =>
+    req<CheckGroups>(`/projects/${id}/check-groups`, { method: "POST", body: JSON.stringify(body) }),
+  saveCheckGroup: (id: number, group: number, body: CheckGroupIn) =>
+    req<CheckGroups>(`/projects/${id}/check-groups/${group}`, { method: "PUT", body: JSON.stringify(body) }),
+  pauseCheckGroup: (id: number, group: number, paused: boolean) =>
+    req<CheckGroups>(`/projects/${id}/check-groups/${group}/pause`, { method: "POST", body: JSON.stringify({ paused }) }),
+  deleteCheckGroup: (id: number, group: number) =>
+    req<CheckGroups>(`/projects/${id}/check-groups/${group}`, { method: "DELETE" }),
+  /** AMP domains entered by hand, by domain; null takes one away. Only saved. */
+  setCheckGroupAmps: (id: number, group: number, amps: Record<string, string | null>) =>
+    req<CheckGroups>(`/projects/${id}/check-groups/${group}/amps`, { method: "PUT", body: JSON.stringify({ amps }) }),
+  /** Sends what the latest check was made without: the AMP domains "entered" by
+   *  hand; all of them once the sites have been read again ("look"); or what
+   *  it got no answer about ("rest"). */
+  catchUpCheckGroup: (id: number, group: number, what: "entered" | "look" | "rest") =>
+    req<CheckGroups>(`/projects/${id}/check-groups/${group}/catch-up`, { method: "POST", body: JSON.stringify({ what }) }),
+  /** Checks the whole group now; its timer goes on as it was. */
+  checkGroupNow: (id: number, group: number) =>
+    req<CheckGroups>(`/projects/${id}/check-groups/${group}/check`, { method: "POST" }),
+  getCheckGroupRun: (id: number, run: number) =>
+    req<CheckGroupResult>(`/projects/${id}/check-groups/runs/${run}`),
+  // The AMP statistics: the setting for all projects, a project's Stats tab,
+  // one AMP domain's history, and the header's count.
+  getAmpStatsSetting: () => req<AmpStatsSetting>("/settings/tools/amp-stats"),
+  /** `projects`: the changed ones, with the GEOs to check each in. */
+  saveAmpStatsSetting: (body: { enabled: boolean; time: string; hours: number; periods: number; projects: Record<number, string[]> }) =>
+    req<AmpStatsSetting>("/settings/tools/amp-stats", { method: "PUT", body: JSON.stringify(body) }),
+  ampStatsAlerts: () => req<AmpStatAlerts>("/amp-stats/alerts"),
+  getAmpStats: (id: number, geo: string | null) =>
+    req<AmpStats>(`/projects/${id}/amp-stats${geo ? `?geo=${encodeURIComponent(geo)}` : ""}`),
+  saveAmpStatsGeos: (id: number, geos: string[]) =>
+    req<AmpStats>(`/projects/${id}/amp-stats/geos`, { method: "PUT", body: JSON.stringify({ geos }) }),
+  getAmpStatHistory: (id: number, domain: string) =>
+    req<AmpStatHistory>(`/projects/${id}/amp-stats/history?domain=${encodeURIComponent(domain)}`),
+  decideAmpStat: (id: number, track: number, action: AmpStatAction) =>
+    req<{ ok: boolean }>(`/projects/${id}/amp-stats/${track}`, { method: "POST", body: JSON.stringify({ action }) }),
   checkLocations: (providers: string[], locations: LocationRef[]) =>
     req<LocationCheck[]>("/lookup/locations/check", {
       method: "POST", body: JSON.stringify({ providers, locations }),

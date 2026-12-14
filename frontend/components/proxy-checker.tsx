@@ -50,7 +50,7 @@ function serverTime(iso: string | null | undefined): Date | null {
   return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
 }
 
-function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, label }: { text: string; label?: string }) {
   const { t } = useT();
   const [done, setDone] = useState(false);
   async function copy() {
@@ -69,7 +69,7 @@ function CopyButton({ text }: { text: string }) {
       className="inline-flex items-center gap-1 text-xs text-slate-600 underline-offset-2 hover:underline dark:text-slate-400"
     >
       <Icon name={done ? "check" : "copy"} className="h-3 w-3" />
-      {done ? t.tools.proxyChecker.exchange.copied : t.common.copy}
+      {done ? t.tools.proxyChecker.exchange.copied : label ?? t.common.copy}
     </button>
   );
 }

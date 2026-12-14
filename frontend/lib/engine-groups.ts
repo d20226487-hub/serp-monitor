@@ -88,8 +88,8 @@ export function elsewhere(r: BlockRow, engine: string): [string, number][] {
 /** Rows by country, one table each (user, 2026-11-29: "Search Engine + GEO
  *  tables … for better readability"): countries alphabetically, as the
  *  Blocks tab orders them, each keeping the rows' order. */
-export function byGeo(rows: BlockRow[]): [string, BlockRow[]][] {
-  const out = new Map<string, BlockRow[]>();
+export function byGeo<R extends { geo: string }>(rows: R[]): [string, R[]][] {
+  const out = new Map<string, R[]>();
   for (const r of rows) {
     if (!out.has(r.geo)) out.set(r.geo, []);
     out.get(r.geo)!.push(r);

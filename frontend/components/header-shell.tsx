@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LanguageToggle } from "@/components/language-toggle";
 import { Icon, type IconName } from "@/components/icons";
+import { AmpStatsBadge } from "@/components/amp-stats";
 import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 
@@ -99,6 +100,7 @@ export function HeaderShell() {
         </nav>
 
         <div className="ml-auto flex items-center gap-2">
+          <AmpStatsBadge pathname={pathname} />
           <Link
             href="/jobs/new"
             className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1 text-sm font-medium text-white transition hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"

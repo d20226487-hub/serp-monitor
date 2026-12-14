@@ -20,10 +20,7 @@ from ..amp_rotator import amp_periods, as_dates
 from ..db import get_db
 from ..live_projects import project_or_404
 from ..models import DomainProxyCheckLog, Project, ToolDelivery
-from ..scheduler import (
-    direct_check_next_run, proxy_checker_next_run, upsert_direct_check_schedule,
-    upsert_proxy_checker_schedule,
-)
+from ..scheduler import proxy_checker_next_run, upsert_proxy_checker_schedule
 from .project_positions import _parse_stamp, project_positions
 
 router = APIRouter(tags=["tools"])
@@ -44,7 +41,7 @@ def _delivery(d: ToolDelivery, names: dict[int, str] | None = None) -> dict:
 
 
 def _recent(db: Session, project_id: int | None = None, limit: int = 12) -> list[dict]:
-    q = db.query(ToolDelivery).filter(ToolDelivery.tool == pc.TOOL)
+    q = db.query(ToolDelivery).filter(ToolDelivery.tool == pc.TOOL, ToolDelivery.trigger.notin_(pc.APART))
     if project_id is not None:
         q = q.filter(ToolDelivery.project_id == project_id)
     rows = q.order_by(ToolDelivery.sent_at.desc(), ToolDelivery.id.desc()).limit(limit).all()
@@ -258,17 +255,6 @@ async def send_project_now(project_id: int, db: Session = Depends(get_db)):
 
 # --- checking chosen domains without a SERP ----------------------------------
 
-class DirectCheckIn(BaseModel):
-    enabled: bool
-    #: Every how many hours: one of proxy_checker.DIRECT_HOURS.
-    hours: int
-    #: Which of the project's domains. Omitted = unchanged; null = all of them
-    #: (also ones added later); a list = only those.
-    domains: list[str] | None = None
-    #: Which of the project's GEOs, likewise.
-    geos: list[str] | None = None
-
-
 def _direct_state(db: Session, project: Project) -> dict:
     project_domains = [d for d in (project.domains or []) if d]
     chosen = project.direct_check_domains
@@ -279,11 +265,9 @@ def _direct_state(db: Session, project: Project) -> dict:
             .order_by(ToolDelivery.sent_at.desc()).first())
     amp = pc.amp_of(db, project.id)
     return {
-        "enabled": bool(project.direct_check_enabled),
-        "hours": project.direct_check_hours or pc.DEFAULT_DIRECT_HOURS,
-        "hours_choices": list(pc.DIRECT_HOURS),
         "project_domains": project_domains,
-        # null = all of them; a list = only those, as still in the project.
+        # What was checked the last time, to be picked again. null = all of
+        # them; a list = only those, as still in the project.
         "domains": None if chosen is None else pc.direct_domains(project_domains, chosen),
         # The project's GEOs, whether they were set on the project page or are
         # the jobs' countries standing in, and which are checked: null = all.
@@ -293,7 +277,6 @@ def _direct_state(db: Session, project: Project) -> dict:
         else pc.geos_to_send(project_geos, project.direct_check_geos),
         # Domain → its AMP domain(s) of the day, which ride along.
         "amp": {d: amp[d] for d in project_domains if d in amp},
-        "next_run": direct_check_next_run(project.id) if project.direct_check_enabled else None,
         "last_at": last[0] if last else None,
         "connected": pc.connection_status()["connected"],
         # The project's sends running now, of any kind: one press at a time.
@@ -322,41 +305,17 @@ def get_direct_check(project_id: int, db: Session = Depends(get_db)):
     return _direct_state(db, _project(db, project_id))
 
 
-@router.put("/projects/{project_id}/direct-check")
-def update_direct_check(project_id: int, payload: DirectCheckIn, db: Session = Depends(get_db)):
-    project = _project(db, project_id)
-    if payload.hours not in pc.DIRECT_HOURS:
-        raise HTTPException(400, f"hours must be one of {', '.join(map(str, pc.DIRECT_HOURS))}")
-    if "domains" in payload.model_fields_set and payload.domains is not None:
-        _unknown_domains(project, payload.domains)
-        project.direct_check_domains = pc.direct_domains(project.domains or [], payload.domains)
-    elif "domains" in payload.model_fields_set:
-        project.direct_check_domains = None
-    if "geos" in payload.model_fields_set:
-        project.direct_check_geos = None if payload.geos is None else _known_geos(db, project, payload.geos)
-    # The timer counts from when it was switched on or its interval changed;
-    # choosing other domains or GEOs leaves it where it is.
-    if payload.enabled and (not project.direct_check_enabled or payload.hours != project.direct_check_hours
-                            or project.direct_check_since is None):
-        project.direct_check_since = datetime.now(timezone.utc).replace(tzinfo=None)
-    project.direct_check_enabled = payload.enabled
-    project.direct_check_hours = payload.hours
-    db.commit()
-    db.refresh(project)
-    upsert_direct_check_schedule(project)
-    return _direct_state(db, project)
-
-
 class DirectCheckRunIn(BaseModel):
-    #: The domains and GEOs picked on the page, saved or not. null = all.
+    #: The domains and GEOs picked on the page. null = all.
     domains: list[str] | None = None
     geos: list[str] | None = None
 
 
 @router.post("/projects/{project_id}/direct-check/run")
 async def run_direct_check(project_id: int, payload: DirectCheckRunIn | None = None, db: Session = Depends(get_db)):
-    """"Check now": once, whether or not the timer is on — the domains and
-    GEOs picked on the page (no body: the timer's choice)."""
+    """"Check now": once, the domains and GEOs picked on the page (no body:
+    the last ones), which are remembered for the next time. It stops after
+    pc.GIVE_UP_AFTER refusals in a row, and says so (`stopped`)."""
     project = _project(db, project_id)
     if not pc.connection_status()["connected"]:
         raise HTTPException(
@@ -367,13 +326,18 @@ async def run_direct_check(project_id: int, payload: DirectCheckRunIn | None = N
         _unknown_domains(project, domains)
     if geos is not None:
         geos = _known_geos(db, project, geos)
+    project.direct_check_domains = None if domains is None else pc.direct_domains(project.domains or [], domains)
+    project.direct_check_geos = geos
+    db.commit()
     try:
         sent = await run_in_threadpool(
             lambda: pc.direct_check(project.id, "direct_manual", domains, geos, exclusive=True))
     except pc.Busy:
         raise HTTPException(409, BUSY)
     db.expire_all()
-    return {"sent": [_delivery(d) for d in sent], **_direct_state(db, project)}
+    last = sent[-pc.GIVE_UP_AFTER:]
+    return {"sent": [_delivery(d) for d in sent], "stopped": len(last) == pc.GIVE_UP_AFTER and not any(d.ok for d in last),
+            **_direct_state(db, project)}
 
 
 # --- which domains are in the SERPs, and what each proxy says of them --------
@@ -468,7 +432,8 @@ def project_blocks(
     # how that went — the reason behind a row no proxy has reported on.
     last_send: dict[tuple[str, str], dict] = {}
     recent = (db.query(ToolDelivery)
-              .filter(ToolDelivery.tool == pc.TOOL, ToolDelivery.project_id == project.id)
+              .filter(ToolDelivery.tool == pc.TOOL, ToolDelivery.project_id == project.id,
+                      ToolDelivery.trigger.notin_(pc.APART))
               .order_by(ToolDelivery.sent_at.desc(), ToolDelivery.id.desc()).limit(500).all())
     for d in recent:
         for domain in d.domains or []:

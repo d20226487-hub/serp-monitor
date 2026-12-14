@@ -12,11 +12,11 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app import amp_rotator, demo_seed, main, scheduler, trash
+from app import amp_rotator, demo_seed, group_checks, main, scheduler, trash
 from app import proxy_checker as pc
 from app.db import Base, get_db
 from app.live_projects import IN_TRASH
-from app.models import AmpEndpoint, DomainProxyCheckLog, Job, JobRun, Project, Result, ToolDelivery
+from app.models import AmpEndpoint, CheckGroup, DomainProxyCheckLog, Job, JobRun, Project, Result, ToolDelivery
 from app.routers import project_positions as pp
 from app.routers import projects, tools
 from app.schemas import ProjectCreate
@@ -58,7 +58,7 @@ def db(monkeypatch, ticks):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
-    for module in (scheduler, trash, pc, amp_rotator):
+    for module in (scheduler, trash, pc, amp_rotator, group_checks):
         monkeypatch.setattr(module, "SessionLocal", Session)
     monkeypatch.setattr(pp, "get_visibility_weights", lambda: DEFAULT_WEIGHTS)
     with Session() as session:
@@ -81,19 +81,27 @@ def full(db, ticks):
     db.commit()
     p = demo_seed.seed(db, NOW)
     p.proxy_checker_mode, p.proxy_checker_time = "daily", "05:00"
-    p.direct_check_enabled, p.direct_check_since = True, NOW
     job = db.query(Job).filter(Job.project_id == p.id).one()
     job.cron, job.schedule_enabled = "0 6 * * *", True
     db.commit()
     scheduler.upsert_schedule(job)
     scheduler.reload_tool_schedules(db)
+    for group in db.query(CheckGroup):
+        group_checks.schedule(group)
     return p
 
 
 def own_ticks(db, p):
     job = db.query(Job).filter(Job.project_id == p.id).one()
     endpoint = db.query(AmpEndpoint).filter(AmpEndpoint.project_id == p.id).one()
-    return {f"job-{job.id}", f"proxy-checker-{p.id}", f"direct-check-{p.id}", f"amp-rotator-{endpoint.id}"}
+    return {f"job-{job.id}", f"proxy-checker-{p.id}", f"amp-rotator-{endpoint.id}",
+            *(f"check-group-{i}" for (i,) in db.query(CheckGroup.id).filter_by(project_id=p.id, paused=False))}
+
+
+def without_late(ticks):
+    """Without the one-off checks for a moment missed while the app was off:
+    how many there are depends on today's date."""
+    return {t for t in ticks.ids if not t.endswith("-late")}
 
 
 def rows_filed_under(db, project_id):
@@ -126,10 +134,10 @@ def test_the_confirmation_lists_what_there_is(client, full):
     got = client.get(f"/projects/{full.id}/deletion").json()
     assert got["days"] == 30
     c = got["contents"]
-    assert (c["jobs"], c["runs"], c["results"]) == (1, 4, 240)
+    assert (c["jobs"], c["runs"], c["results"]) == (1, 18, 1080)
     assert c["scheduled_jobs"] == [demo_seed.JOB_NAME] and c["sends_on_schedule"] is True
     assert (c["domains"], c["geos"], c["clusters"], c["notes"]) == (3, 2, 2, True)
-    assert (c["amp_endpoints"], c["amp_history"], c["answers"], c["sends"]) == (1, 11, 48, 11)
+    assert (c["amp_endpoints"], c["amp_history"], c["answers"], c["sends"]) == (1, 53, 226, 39)
 
 
 # --- in the trash: hidden ------------------------------------------------------
@@ -187,7 +195,8 @@ def test_a_restart_does_not_set_its_schedules_again(db, ticks, full):
     others = set(ticks.ids)
     scheduler.reload_all_schedules(db)
     scheduler.reload_tool_schedules(db)
-    assert ticks.ids == others and not ticks.ids & mine
+    group_checks.resume()
+    assert without_late(ticks) == others and not ticks.ids & mine
 
 
 def test_a_restart_takes_off_the_ones_left_in_the_job_store(db, ticks, full):
@@ -197,8 +206,9 @@ def test_a_restart_takes_off_the_ones_left_in_the_job_store(db, ticks, full):
     scheduler.reload_all_schedules(db)           # the job's own: upsert_schedule takes it off
     scheduler.prune_amp_rotator_schedules(db)
     scheduler.prune_project_schedules(db)
+    group_checks.resume()
     job = db.query(Job).filter(Job.project_id == full.id).one()
-    assert ticks.ids - {f"job-{job.id}"} == others and f"job-{job.id}" not in ticks.ids
+    assert without_late(ticks) - {f"job-{job.id}"} == others and f"job-{job.id}" not in ticks.ids
 
 
 def test_a_tick_already_on_its_way_starts_no_scan_and_sends_nothing(db, full, monkeypatch):
@@ -222,7 +232,6 @@ def test_a_tick_already_on_its_way_starts_no_scan_and_sends_nothing(db, full, mo
     scheduler._scheduled_callable(job.id)
     pc.after_run(run.id)
     pc.daily_send(full.id)
-    pc.direct_check_tick(full.id)
     pc.direct_check(full.id)
     amp_rotator.daily_refresh(endpoint.id)
     amp_rotator.refresh_due()
@@ -278,7 +287,7 @@ def test_for_good_everything_of_its_own_goes_and_its_jobs_stay(client, db, ticks
     job = db.get(Job, job_id)
     assert (job.project_id, job.schedule_enabled) == (None, False)
     assert (db.query(JobRun).count(), db.query(Result).count()) == (runs, results)
-    assert not {t for t in ticks.ids if t in (f"job-{job_id}", f"proxy-checker-{pid}", f"direct-check-{pid}")}
+    assert not {t for t in ticks.ids if t in (f"job-{job_id}", f"proxy-checker-{pid}")}
     assert rows_filed_under(db, other) == beside
 
 

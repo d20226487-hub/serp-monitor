@@ -140,7 +140,6 @@ class TestTheButtons:
         monkeypatch.setattr(pc, "send_recent", refuse)
         monkeypatch.setattr(pc, "direct_check", refuse)
         monkeypatch.setattr(tools, "proxy_checker_next_run", lambda project_id: None)
-        monkeypatch.setattr(tools, "direct_check_next_run", lambda project_id: None)
         monkeypatch.setattr(pc, "auto_after_run", lambda: True)   # a setting: not this database
         project_id = make_project(Session)
         with Session() as db:

@@ -11,16 +11,25 @@ the tables cannot disagree with each other.
 
 The story — all of it made up (.example domains, "Demo" proxies):
 
-- Four daily SERP checks, the last one two hours ago: Google KZ, Google KG
+- Eighteen daily SERP checks, the last one two hours ago: Google KZ, Google KG
   and Yandex KZ, two queries each, ten results a page.
 - The AMP Rotator answers an hour before each check and moves every site to a
   new AMP domain each day — except today, when it left site-two on
   yesterday's (the AMP card's "not switched" warning). Google KZ still lists
-  site-one's AMP domain of yesterday today (an orange date on Positions).
+  site-one's AMP domain of yesterday today (an orange date on Positions), and some older ones stayed
+  listed for days after they were replaced (LINGERS).
 - After each check the domains it found went to the Proxy Checker. This
   morning, before the check, someone pressed "Send now" (it carried
   yesterday's finds); after it, "Check now" on the Blocks tab for site-three
   in KZ, where no SERP shows it.
+- Each AMP domain was also followed for the Stats tab, checked half an hour
+  after each SERP check: some blocked, some already blocked when first
+  looked at, some never, two paused for a decision, one whose last check got no
+  answer, and a few the user decided about. It is never really checked: its
+  rotator is a .invalid one (amp_stats.made_up).
+- Three groups are checked on a timer (the Overview's scheduled checks), two of
+  them with domains that are not the project's: a site whose page answers 403,
+  one that answers 500 and has an AMP domain entered by hand, one with no AMP.
 - site-three ranked in Google KG until yesterday and is gone today: the
   Overview lists it as dropped out of the SERPs.
 
@@ -37,9 +46,11 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
+from . import amp_stats, group_checks
 from . import proxy_checker as pc
 from .models import (
-    AmpDomain, AmpDomainSeen, AmpEndpoint, DomainProxyCheckLog, Job, JobRun, Project, Result,
+    AmpDomain, AmpDomainSeen, AmpEndpoint, AmpStatEvent, AmpStatTrack, CheckGroup, CheckGroupAnswer, CheckGroupRun,
+    DomainProxyCheckLog, Job, JobRun, Project, Result,
     RunDomainMetric, RunKeywordAnalysis, RunQuery, RunUrlMetric, ToolDelivery,
 )
 
@@ -60,18 +71,73 @@ CLUSTERS = {"brand casino": "Бренд", "brand bonus": "Бонусы"}
 #: at the DNS lookup, and nothing leaves the machine.
 ROTATOR_URL = "https://demo-rotator.invalid/api/"
 PROXIES = {"KZ": ["KZ - Demo A", "KZ - Demo B", "KZ - Demo C"], "KG": ["KG - Demo A", "KG - Demo B"]}
-DAYS = (3, 2, 1, 0)                     # days back; 0 = today
+DAYS = tuple(range(17, -1, -1))         # days back; 0 = today
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+#: Replaced AMP domains Google still lists: (the day it was named, country,
+#: site) → for how many days more. 8 days from day 8 is today: still there.
+LINGERS = {
+    (17, "KZ", ONE): 3, (16, "KZ", ONE): 4, (14, "KZ", ONE): 2, (12, "KZ", ONE): 6, (10, "KZ", ONE): 1,
+    (8, "KZ", ONE): 8,
+    (16, "KG", TWO): 2, (15, "KG", ONE): 9, (13, "KG", TWO): 5, (11, "KG", ONE): 2, (9, "KG", ONE): 3,
+    (5, "KG", TWO): 5,
+}
+
+#: What its user did, among the steps of STORY below.
+DECISIONS = ("continue", "block", "dismiss")
+#: How the checks of an AMP domain went for the Stats tab: (the day it was
+#: named, site, country) → how many operators failed at each daily check since,
+#: the recheck included; "missed" = no answer; a DECISION comes an hour after
+#: the check before it. After the last one listed, all pass.
+STORY: dict[tuple[int, str, str], list] = {
+    (13, ONE, "KG"): [1, 2, 1],                       # a false alarm, and never blocked
+    (12, TWO, "KZ"): [0, 2, 2, 1, "dismiss"],
+    (11, THREE, "KZ"): [0, "missed", 2, 3, 3],
+    (10, THREE, "KZ"): [0, 2, 3, 0, "block"],         # paused, and the user called it blocked
+    (9, TWO, "KZ"): [0, 0, 2, 2, 0, "continue", 3],   # paused, continued, blocked
+    (7, THREE, "KG"): [0, "dismiss"],
+    (6, TWO, "KG"): [0, 2, 2, 0, "continue", 1],      # paused a second time
+    (3, ONE, "KZ"): [0, 2, 3, 2],                     # blocked within a day
+    (3, TWO, "KZ"): [1, 0, 3, 3, 3],                  # within two
+    (3, THREE, "KZ"): [3, 3, 3],                      # already blocked when first checked
+    (2, ONE, "KZ"): [0, 2, 2, 3],
+    (2, TWO, "KZ"): [2, 2, 0],                        # works again: paused
+    (2, THREE, "KZ"): [3, 3, 2],
+    (1, ONE, "KZ"): [0, 2, 2],                        # waiting for the third check
+    (1, THREE, "KZ"): [2, 0, 1],                      # a false alarm
+    (3, ONE, "KG"): [0, 0, 2, 2, 2],
+    (3, TWO, "KG"): [], (3, THREE, "KG"): [], (2, ONE, "KG"): [], (2, TWO, "KG"): [],
+    (2, THREE, "KG"): [0, 1, "missed"],
+    (1, TWO, "KZ"): [], (1, ONE, "KG"): [], (1, TWO, "KG"): [], (1, THREE, "KG"): [],
+}
+#: The older ones not listed there: how many daily checks each passed before it
+#: was blocked, in turn; None = never blocked.
+USUAL: dict[tuple[str, str], tuple] = {
+    (ONE, "KZ"): (1, 1, 2, 1, 3), (TWO, "KZ"): (3, 4, 2, 5), (THREE, "KZ"): (0, 1, 0, 2),
+    (ONE, "KG"): (4, 3, 6), (TWO, "KG"): (None, 5, 7), (THREE, "KG"): (2, 3, None, 1),
+}
 
 
-def amp_name(site: str, day: datetime) -> str:
-    return f"amp-{SHORT[site]}-{WEEKDAYS[day.weekday()]}.example"
+def story(named_on: int, site: str, geo: str) -> list:
+    steps = STORY.get((named_on, site, geo))
+    if steps is not None:
+        return list(steps)
+    usual = USUAL[(site, geo)]
+    passed = usual[named_on % len(usual)] if named_on else None
+    return [] if passed is None else [0] * passed + [2, len(PROXIES[geo]), 2]
+
+
+def amp_name(site: str, day: datetime, back: int = 0) -> str:
+    """After its weekday; one older than a week, after its date."""
+    when = WEEKDAYS[day.weekday()] if back < 7 else f"{day.day}{MONTHS[day.month - 1]}"
+    return f"amp-{SHORT[site]}-{when}.example"
 
 
 def answers(run_at: dict[int, datetime]) -> dict[int, dict[str, str]]:
     """What the rotator named each day, site → AMP domain: a new one every day,
     except today for site-two."""
-    out = {k: {s: amp_name(s, run_at[k]) for s in SITES} for k in DAYS}
+    out = {k: {s: amp_name(s, run_at[k], k) for s in SITES} for k in DAYS}
     out[0][TWO] = out[1][TWO]
     return out
 
@@ -79,7 +145,7 @@ def answers(run_at: dict[int, datetime]) -> dict[int, dict[str, str]]:
 def pages(k: int, amp: dict[int, dict[str, str]]) -> dict[tuple[str, str, str], dict[int, tuple[str, str]]]:
     """Day k's SERPs: (engine, country, keyword) → {position: (host, path)} for
     the project's results; every other slot is a competitor."""
-    at = {3: 0, 2: 1, 1: 2, 0: 3}[k]            # 0 = the oldest day
+    at = 3 - min(k, 3)                          # the last four days move; 0 = any before them
     p: dict[tuple[str, str, str], dict[int, tuple[str, str]]] = {
         ("google", "kz", "brand casino"): {2: (amp[k][ONE], "/"), (6, 5, 5, 4)[at]: (ONE, "/")},
         ("google", "kz", "brand bonus"): {(7, 7, 6, 6)[at]: (ONE, "/bonus/")},
@@ -94,6 +160,12 @@ def pages(k: int, amp: dict[int, dict[str, str]]) -> dict[tuple[str, str, str], 
     # Google KZ still lists yesterday's AMP domain of site-one today.
     if k == 0:
         p[("google", "kz", "brand casino")][7] = (amp[1][ONE], "/")
+    # Older ones it has not dropped yet, at the bottom of the page.
+    for cc in ("kz", "kg"):
+        left = [amp[named][site] for (named, geo, site), days in LINGERS.items()
+                if geo == cc.upper() and named - days <= k < named]
+        for i, host in enumerate(left):
+            p[("google", cc, "brand casino")][10 - i] = (host, "/")
     return p
 
 
@@ -122,6 +194,9 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     # Nothing of the demo is ever sent: every switch of its own stays off.
     project.proxy_checker_mode, project.proxy_checker_geos, project.proxy_checker_time = "off", [], None
     project.direct_check_enabled, project.direct_check_domains, project.direct_check_geos = False, None, None
+    # Both GEOs are chosen, as on a project in use; amp_stats.made_up keeps it
+    # from being checked.
+    project.amp_stats_geos = {geo: run_at[max(DAYS)].isoformat() for geo in GEOS}
     db.flush()
     if created:
         # A new project may get a deleted one's id: what that one left is
@@ -156,6 +231,8 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     db.query(JobRun).filter(JobRun.id.in_(run_ids or [-1])).delete(synchronize_session=False)
     for model in (DomainProxyCheckLog, ToolDelivery, AmpDomain, AmpDomainSeen):
         db.query(model).filter(model.project_id == project.id).delete(synchronize_session=False)
+    pc.forget_amp_stats(db, project.id)
+    pc.forget_check_groups(db, project.id)
     db.flush()
 
     # --- the rotator's answers: an hour before each check --------------------
@@ -181,7 +258,7 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     for k in sorted(DAYS, reverse=True):
         day_pages = pages(k, amp)
         run = JobRun(job_id=job.id, status="done", started_at=run_at[k], finished_at=run_at[k] + timedelta(minutes=1),
-                     queries_total=len(day_pages), queries_done=len(day_pages), queries_failed=0,
+                     uploaded_at=run_at[k], queries_total=len(day_pages), queries_done=len(day_pages), queries_failed=0,
                      triggered_by="manual", provider="csv")
         db.add(run)
         db.flush()
@@ -201,6 +278,36 @@ def seed(db: Session, now: datetime | None = None) -> Project:
                               position=position, url=f"https://{host}{path}", title=f"{host} — demo",
                               description="Made-up result.", domain=host, shown_host=None))
                 found_rows[k].append((cc, host, None, False, engine))
+
+    # --- the AMP statistics: every AMP domain, followed in both countries ----
+    blocked: dict[tuple[str, str], datetime] = {}       # (country, AMP domain) → when it was blocked
+    for (site, host), times in seen.items():
+        named_on = next(k for k in DAYS if amp[k][site] == host)
+        for geo in GEOS:
+            track = AmpStatTrack(project_id=project.id, geo=geo, amp_domain=host, main_domain=site,
+                                 amp_since=min(times), status=amp_stats.CHECKING, stage=amp_stats.REGULAR,
+                                 periods=0, due=False, created_at=run_at[named_on])
+            db.add(track)
+            db.flush()
+            steps = story(named_on, site, geo)
+            for k in (k for k in DAYS if k <= named_on):
+                at = run_at[k] + timedelta(minutes=30)
+                while track.status == amp_stats.CHECKING:
+                    step, kind, total = (steps.pop(0) if steps else 0), track.stage, len(PROXIES[geo])
+                    if step == "missed":
+                        track.missed_at, track.last_error = at, "524 timeout"
+                        db.add(AmpStatEvent(track_id=track.id, at=at, kind="missed", error=track.last_error))
+                        break
+                    outcome = amp_stats.answered(track, step, total, at, amp_stats.DEFAULT_PERIODS)
+                    db.add(AmpStatEvent(
+                        track_id=track.id, at=at, kind=kind, outcome=outcome, failed=step, total=total,
+                        statuses={name: "FAIL" if i < step else "PASS" for i, name in enumerate(PROXIES[geo])}))
+                    if track.stage != amp_stats.RECHECK:
+                        break                     # until the next day
+                if steps and steps[0] in DECISIONS:
+                    amp_stats.apply(db, track, steps.pop(0), at + timedelta(hours=1))
+            if track.blocked_at:
+                blocked[(geo, host)] = track.blocked_at
 
     # --- what went to the Proxy Checker, and what came back ------------------
     def amp_known(k: int) -> dict[str, str]:
@@ -236,7 +343,10 @@ def seed(db: Session, now: datetime | None = None) -> Project:
                run_id: int | None) -> None:
         parents = amp_known(k)
         for i, (geo, domains) in enumerate(sorted(by_geo.items())):
-            answer = {d: _status(geo, failing.get((tag, geo, d), set())) for d in domains}
+            # What the Stats tab calls blocked by then fails here as well.
+            answer = {d: _status(geo, failing.get((tag, geo, d))
+                                 or ({"A", "B"} if (geo, d) in blocked and blocked[(geo, d)] <= at else set()))
+                      for d in domains}
             took = 450 + 130 * len(domains)
             sent_at = at + timedelta(seconds=2 * i)
             delivery = ToolDelivery(tool=pc.TOOL, project_id=project.id, run_id=run_id, trigger=trigger, geo=geo,
@@ -261,8 +371,81 @@ def seed(db: Session, now: datetime | None = None) -> Project:
     record("direct_manual", "direct_manual", run_at[0] + timedelta(hours=1),
            pc.direct_by_geo([THREE], ["KZ"], {site: [host] for site, host in amp[0].items()}), 0, None)
 
+    _scheduled_checks(db, project, now, run_at, amp)
     db.commit()
     return project
+
+
+def _scheduled_checks(db: Session, project: Project, now: datetime, run_at: dict[int, datetime],
+                      amp: dict[int, dict[str, str]]) -> None:
+    partner, shop, blog = "partner-one.example", "partner-two.example", "partner-three.example"
+
+    def site(source: str = "site", hosts: tuple[str, ...] = (), **more) -> dict:
+        return {"source": source, "hosts": list(hosts), "at": now.replace(microsecond=0).isoformat(), **more}
+
+    def closed(host: str, status: int, reason: str) -> dict:
+        return site(source="failed", problem={
+            "kind": "http", "url": f"https://{host}/", "status": status, "reason": reason, "server": "demo-server",
+            "bytes": 0, "seconds": 0.8})
+
+    def group(name: str, hours: int, first: datetime, geos: list[str], domains: list[tuple[str, bool, str | None]],
+              found, checks: list[datetime], failing: dict[tuple[int, str, str], set[str]], paused: bool = False,
+              refused: int | None = None) -> None:
+        """`found(i)`: the AMP domains at the i-th check, the latest being 0;
+        `failing`: (check, country, domain) → its operators that fail;
+        `refused`: the check the Proxy Checker refused."""
+        g = CheckGroup(project_id=project.id, name=name, hours=hours, since=first, geos=geos, paused=paused,
+                       domains=[{"domain": d, "money": money, "amp": by_hand} for d, money, by_hand in domains],
+                       amps=found(0), amps_at=checks[0], armed_at=first - timedelta(days=1), last_moment=checks[0])
+        db.add(g)
+        db.flush()
+        names = [d for d, _, _ in domains]
+        for i in reversed(range(len(checks))):
+            g.amps = found(i)
+            amps = group_checks.amps_of(g)
+            by_geo = group_checks.to_send(names, geos, amps)
+            total = sum(len(pc.batches(ds)) for ds in by_geo.values())
+            run = CheckGroupRun(group_id=g.id, project_id=project.id, started_at=checks[i],
+                                finished_at=checks[i] + timedelta(minutes=2), geos=geos, amps=amps, requests=total,
+                                done=total, failed=0, domains=[{"domain": d, "money": m} for d, m, _ in domains])
+            db.add(run)
+            db.flush()
+            if i == refused:
+                run.done = run.failed = min(total, pc.GIVE_UP_AFTER)
+                run.stopped, run.error = "refused", "HTTP 403: Forbidden"
+                run.unanswered = group_checks.outcome(db, run)["unanswered"]
+                continue
+            parents = {h: d for d, a in amps.items() for h in a["hosts"]}
+            for geo, ds in by_geo.items():
+                for d in ds:
+                    db.add(CheckGroupAnswer(
+                        run_id=run.id, project_id=project.id, geo=geo, domain=d, main_domain=parents.get(d),
+                        statuses=_status(geo, failing.get((i, geo, d), set())),
+                        checked_at=checks[i] + timedelta(minutes=1)))
+            db.flush()
+            for key, n in group_checks.outcome(db, run).items():
+                setattr(run, key, n)
+
+    daily = [run_at[k] + timedelta(minutes=45) for k in range(len(DAYS))]
+    group("Деньги: проверка каждый день", 24, daily[-1], GEOS,
+          [(ONE, True, None), (TWO, False, None), (partner, True, None), (shop, True, "amp-partner-two.example"),
+           (blog, False, None)],
+          lambda i: {ONE: site(source="rotator", hosts=(amp[i][ONE],)),
+                     TWO: site(source="rotator", hosts=(amp[i][TWO],)),
+                     partner: closed(partner, 403, "Forbidden"), shop: closed(shop, 500, "Internal Server Error"),
+                     blog: site(source="none", url=f"https://{blog}/")},
+          daily,
+          {(0, "KZ", ONE): {"B"}, (0, "KZ", amp[0][ONE]): {"A", "B"}, (0, "KZ", partner): {"A", "B", "C"},
+           (0, "KZ", TWO): {"A"}, (0, "KG", "amp-partner-two.example"): {"B"}, (0, "KG", amp[0][TWO]): {"A"},
+           (1, "KZ", partner): {"A"}, (2, "KZ", TWO): {"A", "B"}})
+    weekly = [run_at[k] + timedelta(minutes=50) for k in (3, 10, 17)]
+    group("Партнёры, раз в неделю", 168, weekly[-1], ["KG"], [(partner, False, None), (blog, False, None)],
+          lambda i: {partner: closed(partner, 403, "Forbidden"), blog: site(source="none")},
+          weekly, {(1, "KG", blog): {"A", "B"}})
+    spare = [f"spare-{n}.example" for n in range(1, 8)]
+    group("Запасные домены", 72, run_at[4], GEOS, [(d, False, None) for d in (THREE, *spare)],
+          lambda i: {THREE: site(hosts=(amp[1 if i == 0 else 4][THREE],)), **{d: site(source="none") for d in spare}},
+          [run_at[1], run_at[4]], {}, paused=True, refused=0)
 
 
 def main() -> None:

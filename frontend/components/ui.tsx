@@ -17,18 +17,27 @@ export function Card({
   children,
   actions,
   className = "",
+  accent,
 }: {
   title?: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
   className?: string;
+  /** Sets one feature's cards apart from the others at a glance: a coloured
+   *  top edge and header. Violet: the scheduled checks. */
+  accent?: "violet";
 }) {
   return (
     <section
-      className={`min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 ${className}`}
+      className={`min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 ${
+        accent ? "overflow-hidden !border-t-4 !border-t-violet-500" : ""} ${className}`}
     >
       {(title || actions) && (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <header
+          className={`flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 ${accent
+            ? "border-violet-200 bg-violet-50 dark:border-violet-900/60 dark:bg-violet-950/40"
+            : "border-slate-200 dark:border-slate-800"}`}
+        >
           <h2 className="text-sm font-semibold tracking-tight">{title}</h2>
           {actions}
         </header>
@@ -401,10 +410,18 @@ export function Pill({
 }
 
 /** A card's title: an icon on a tinted square, the name, and a count. */
-export function SectionTitle({ icon, count, children }: { icon: IconName; count?: ReactNode; children: ReactNode }) {
+export function SectionTitle({ icon, count, children, accent }: {
+  icon: IconName; count?: ReactNode; children: ReactNode;
+  /** As the card's. */
+  accent?: "violet";
+}) {
   return (
     <span className="flex items-center gap-2.5">
-      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300">
+      <span
+        className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg ${accent
+          ? "bg-violet-600 text-white dark:bg-violet-500"
+          : "bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300"}`}
+      >
         <Icon name={icon} className="h-4 w-4" />
       </span>
       <span className="text-[15px] font-semibold text-slate-900 dark:text-slate-50">{children}</span>

@@ -94,14 +94,14 @@ Checking without a SERP (user, 2026-10-26: "check the domains for blocks even
 when the SERP was not checked … let the user select which domains to check in
 a specified interval (they can select or choose all). The GEOs will be taken
 from the Project GEOs if specified"). Apart from everything above, a project
-can send chosen domains of its own — or all of them — every N hours, for the
-chosen GEOs of the project — or all of them (project_geos: the list set on its
-page, the jobs' countries until it is; user, 2026-10-26: "Let the user choose
-GEOs as well") — whether or not any SERP showed them. Each domain's AMP domain of
-the day rides along, as it does with a found one. See direct_to_send; the
-timer is the project's own (scheduler.upsert_direct_check_schedule). "Check now"
-on the same card sends the domains picked there once, timer or not (user,
-2026-10-26, on a one-time check: "I meant check now").
+can send chosen domains of its own — or all of them — for the chosen GEOs of
+the project — or all of them (project_geos: the list set on its page, the jobs'
+countries until it is; user, 2026-10-26: "Let the user choose GEOs as well") —
+whether or not any SERP showed them. Each domain's AMP domain of
+the day rides along, as it does with a found one. See direct_to_send.
+By the "Check now" button only (user, 2026-10-26, on a one-time check: "I meant
+check now"): the timer it had gave way to the scheduled checks (group_checks.py,
+user, 2026-12-13).
 
 The connection (URL, token) is global: Settings → Tools Connection. The token
 is stored like the SERP providers' and never returned to the browser. No
@@ -132,7 +132,8 @@ from .live_projects import live_project
 from .app_settings import _get, _get_int, _set, _set_int
 from .db import SessionLocal
 from .models import (
-    AmpDomain, DomainProxyCheckLog, Job, JobRun, Project, Result, ToolDelivery,
+    AmpDomain, AmpStatEvent, AmpStatTrack, CheckGroup, CheckGroupAnswer, CheckGroupRun, DomainProxyCheckLog, Job,
+    JobRun, Project, Result, ToolDelivery,
 )
 from .positions_csv import counted_host, ours_index
 
@@ -146,6 +147,19 @@ MODES = ("inherit", "off", "after_run", "daily")
 KEY_AUTO = "proxy_checker_auto_after_run"
 #: "Send now" and the daily send look this far back.
 WINDOW_HOURS = 24
+
+#: How the AMP statistics' checks are marked in tool_deliveries (amp_stats.py).
+#: They are hundreds a day and none of them is in Blocks, so the logs of sends
+#: leave them out; the Errors page and the clean-up read them like any other.
+STATS_TRIGGER = "amp_stats"
+#: And the scheduled checks' (group_checks.py).
+GROUP_TRIGGER = "group_check"
+#: Sends whose answers are kept apart from the project's: not in Blocks, nor in
+#: the logs of sends. The Errors page has them all.
+APART = (STATS_TRIGGER, GROUP_TRIGGER)
+#: After how many requests in a row refused or not answered the rest of a check
+#: the user set up is not sent.
+GIVE_UP_AFTER = 3
 #: SQLite's oldest builds allow 999 bound values in one statement.
 _HOSTS_PER_QUERY = 400
 #: Stands where the token was, in everything that is stored or shown.
@@ -526,6 +540,19 @@ def to_send(db: Session, project: Project, *, run_id: int | None = None,
     return add_amp(keep_geos(f.by_geo, allowed), amp_of(db, project.id), carriers=f.in_google)
 
 
+def forget_amp_stats(db: Session, project_id: int) -> None:
+    """A project's AMP statistics, with their history. Not committed."""
+    ids = db.query(AmpStatTrack.id).filter(AmpStatTrack.project_id == project_id)
+    db.query(AmpStatEvent).filter(AmpStatEvent.track_id.in_(ids)).delete(synchronize_session=False)
+    db.query(AmpStatTrack).filter(AmpStatTrack.project_id == project_id).delete(synchronize_session=False)
+
+
+def forget_check_groups(db: Session, project_id: int) -> None:
+    """A project's scheduled checks, with what they found. Not committed."""
+    for model in (CheckGroupAnswer, CheckGroupRun, CheckGroup):
+        db.query(model).filter(model.project_id == project_id).delete(synchronize_session=False)
+
+
 def detach_project(db: Session, project_id: int) -> int:
     """Take a project's id off its sends and answers, keeping the rows (the
     sends stay in the log, under no project). Returns how many; not committed.
@@ -539,6 +566,8 @@ def detach_project(db: Session, project_id: int) -> int:
     predecessor's: left by a version that did not clean up, or written by a
     send that was still running when its project was deleted.
     """
+    forget_amp_stats(db, project_id)
+    forget_check_groups(db, project_id)
     return sum(
         db.query(model).filter(model.project_id == project_id)
         .update({model.project_id: None}, synchronize_session=False)
@@ -587,7 +616,10 @@ def reread_answers(db: Session, since: datetime | None = None) -> int:
     statuses. Before drop_old_exchanges: the answer is what goes then."""
     q = (db.query(ToolDelivery)
          .outerjoin(DomainProxyCheckLog, DomainProxyCheckLog.delivery_id == ToolDelivery.id)
-         .filter(ToolDelivery.tool == TOOL, ToolDelivery.status_code.between(200, 299),
+         # Not the sends whose answers are kept apart: they never have
+         # statuses here.
+         .filter(ToolDelivery.tool == TOOL, ToolDelivery.trigger.notin_(APART),
+                 ToolDelivery.status_code.between(200, 299),
                  ToolDelivery.response_raw.isnot(None), DomainProxyCheckLog.id.is_(None)))
     if since is not None:
         q = q.filter(ToolDelivery.sent_at >= since)
@@ -807,13 +839,15 @@ def in_progress(project_id: int) -> list[dict]:
 
 def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trigger: str,
             run_id: int | None = None, client: httpx.Client | None = None,
-            exclusive: bool = False) -> list[ToolDelivery]:
+            exclusive: bool = False, give_up_after: int | None = None) -> list[ToolDelivery]:
     """Each country's domains in requests of at most DOMAINS_PER_REQUEST, one
     after another, each recorded — and saved — as soon as its answer is in.
     Nothing is sent, and nothing recorded, when the connection is incomplete
     (no address or no token) or nothing was found.
     `exclusive`: refuse (Busy) while another send of the project is running —
-    a press of a button; the automatic sends are never refused."""
+    a press of a button; the automatic sends are never refused.
+    `give_up_after`: that many requests in a row refused or not answered, and
+    the rest is not sent."""
     conn = connection()
     if not conn["url"] or not conn["token"] or not by_geo:
         return []
@@ -847,6 +881,8 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
             # This request is done: saved now, not when the last one is.
             db.commit()
             progress["done"] += 1
+            if give_up_after and len(out) >= give_up_after and not any(r.ok for r in out[-give_up_after:]):
+                break
     return out
 
 
@@ -899,10 +935,8 @@ def daily_send(project_id: int) -> None:
 # Checking without a SERP
 # --------------------------------------------------------------------------
 
-#: Every how many hours a project's chosen domains can be checked.
-DIRECT_HOURS = (1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168)
-DEFAULT_DIRECT_HOURS = 24
-#: How these sends are marked in tool_deliveries: by the timer, or by hand.
+#: How these sends are marked in tool_deliveries: by hand, or — on old rows —
+#: by the timer there was.
 DIRECT_TRIGGERS = ("direct", "direct_manual")
 
 
@@ -928,7 +962,7 @@ def direct_by_geo(domains: list[str], geos: list[str], amp: dict[str, list[str]]
 def direct_to_send(db: Session, project: Project, domains: list[str] | None = ...,
                    geos: list[str] | None = ...) -> dict[str, list[str]]:
     """What a check without a SERP carries, by country: the domains and GEOs
-    chosen for the timer, or — given — these (`None` = all of them)."""
+    checked the last time, or — given — these (`None` = all of them)."""
     if domains is ...:
         domains = project.direct_check_domains
     if geos is ...:
@@ -937,38 +971,20 @@ def direct_to_send(db: Session, project: Project, domains: list[str] | None = ..
                          geos_to_send(project_geos(db, project), geos), amp_of(db, project.id))
 
 
-def direct_check(project_id: int, trigger: str = "direct", domains: list[str] | None = ...,
+def direct_check(project_id: int, trigger: str = "direct_manual", domains: list[str] | None = ...,
                  geos: list[str] | None = ..., *, exclusive: bool = False) -> list[ToolDelivery]:
-    """Send the project's chosen domains for its chosen GEOs now — the timer's
-    choice, or the ones given ("Check now" sends what the page shows).
-    `exclusive`: see deliver."""
+    """"Check now": the domains and GEOs given, or the ones checked the last
+    time. `exclusive`: see deliver."""
     db = SessionLocal()
     try:
         project = live_project(db, project_id)
         if project is None:
             return []
         rows = deliver(db, project, direct_to_send(db, project, domains, geos), trigger=trigger,
-                       exclusive=exclusive)
+                       exclusive=exclusive, give_up_after=GIVE_UP_AFTER)
         for r in rows:
             db.refresh(r)
             db.expunge(r)
         return rows
     finally:
         db.close()
-
-
-def direct_check_tick(project_id: int) -> None:
-    """The timer's callable (top-level, so the job store can pickle it). A
-    project switched off since its timer was set sends nothing."""
-    db = SessionLocal()
-    try:
-        project = live_project(db, project_id)
-        on = project is not None and bool(project.direct_check_enabled)
-    finally:
-        db.close()
-    if not on:
-        return
-    try:
-        direct_check(project_id, "direct")
-    except Exception:  # noqa: BLE001
-        log.exception("proxy checker: check without a SERP for project %s failed", project_id)

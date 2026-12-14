@@ -6,9 +6,11 @@ import { api, Job, Project, ProjectAverages, ProjectPositions } from "@/lib/api"
 import { useT } from "@/lib/i18n";
 import { AveragePositionTable, PositionTable } from "@/components/position-table";
 import { ProjectProxyCheckerCard } from "@/components/proxy-checker";
+import { CheckGroupsCard, useCheckGroups } from "@/components/check-groups";
 import { DirectCheckCard } from "@/components/direct-check";
 import { ProjectBlocksCard, ProjectNotPassingCard } from "@/components/project-blocks";
 import { ProjectAmpCard } from "@/components/amp-rotator";
+import { ProjectAmpStats } from "@/components/amp-stats";
 import { ProjectCsvUploadsCard, SerpCsvUploadBar, SerpCsvUploadCard } from "@/components/serp-csv-upload";
 import { ProjectKeywordsCard } from "@/components/project-keywords";
 import type { SerpCsvUpload } from "@/lib/api";
@@ -25,7 +27,7 @@ import {
 import { isBool, isDateInput, oneOf, useScrollMemory, useSessionState } from "@/lib/session-state";
 
 /**
- * One project, in three tabs (user, 2026-10-06):
+ * One project, in tabs (user, 2026-10-06):
  *
  * - Overview: what the project is and watches — the summary tiles, then the
  *   domains that do not pass in Blocks (the user: "show it before Задачи по
@@ -35,6 +37,8 @@ import { isBool, isDateInput, oneOf, useScrollMemory, useSessionState } from "@/
  * - Positions: where its domains rank, and the export of that.
  * - Blocks: which of the domains in the SERPs are blocked, and handing them
  *   to the Proxy Checker that says so.
+ * - Stats: how soon the AMP domains are blocked, and how long the replaced
+ *   ones stay in the SERPs (components/amp-stats.tsx).
  *
  * The tab is kept in the address (#positions), so a reload or a link lands on
  * the same one; no hash is the Overview. The rest of where the reader was —
@@ -44,17 +48,21 @@ import { isBool, isDateInput, oneOf, useScrollMemory, useSessionState } from "@/
  * "When the user refreshes can we save the last place they were inside the
  * project?").
  */
-type ProjectTab = "overview" | "positions" | "blocks" | "uploads";
+type ProjectTab = "overview" | "positions" | "blocks" | "stats" | "uploads";
 const PROJECT_TABS: { id: ProjectTab; icon: IconName }[] = [
   { id: "overview", icon: "layers" },
   { id: "positions", icon: "activity" },
   { id: "blocks", icon: "shield" },
+  // The AMP statistics (user, 2026-12-13).
+  { id: "stats", icon: "activity" },
   // The log of CSV uploads (user, 2026-10-14).
   { id: "uploads", icon: "upload" },
 ];
 /** A tab's sections, with air between them: the user asked for more than the
  *  page's usual gap once a tab held five or six blocks in a row. */
 const PANEL = "space-y-10";
+// The Overview has the most cards: 30px more between them (user, 2026-12-13).
+const OVERVIEW_PANEL = "space-y-[70px]";
 /** Addresses from before the tabs: the two cards had anchors of their own. */
 const OLD_ANCHORS: Record<string, ProjectTab> = { "proxy-checker": "blocks", "project-geos": "overview" };
 
@@ -134,6 +142,8 @@ export default function ProjectPage() {
   // Bumped when a check without a SERP was sent, so the Proxy Checker card's
   // log below it shows it.
   const [directVersion, setDirectVersion] = useState(0);
+  // The scheduled checks: their results and their groups are two cards.
+  const checkGroups = useCheckGroups(id);
   // The upload form for a SERP export, and a count of uploads made: an upload
   // is a run, so the jobs, the positions and the blocks are all read again.
   const [showUpload, setShowUpload] = useState(false);
@@ -295,12 +305,6 @@ export default function ProjectPage() {
             <Icon name="upload" className="h-3.5 w-3.5" />
             {t.serpCsv.button}
           </button>
-          <Link
-            href="/projects"
-            className="rounded-lg border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-          >
-            {t.positions.allProjects}
-          </Link>
         </div>
       </div>
 
@@ -363,7 +367,7 @@ export default function ProjectPage() {
         id="project-panel-overview"
         aria-labelledby="project-tab-overview"
         hidden={tab !== "overview"}
-        className={PANEL}
+        className={OVERVIEW_PANEL}
       >
         {/* What the project is, in one row. The domains themselves are not here
             on purpose: a project built from permutations runs to hundreds of
@@ -392,6 +396,10 @@ export default function ProjectPage() {
           reloadKey={geosVersion + sendsVersion + uploadsVersion}
           onOpenBlocks={() => pickTab("blocks")}
         />
+
+        {/* The groups of domains checked for blocks on a timer, with how many
+            are blocked; the results are on each group's page. */}
+        <CheckGroupsCard projectId={id} groups={checkGroups} />
 
         {/* Only when some job is on a schedule: an empty "Scheduled jobs · 0"
             was noise (user, 2026-10-14: "This should not be displayed on the
@@ -619,8 +627,8 @@ export default function ProjectPage() {
             SERPs are blocked. */}
         <ProjectBlocksCard projectId={id} reloadKey={geosVersion + sendsVersion + uploadsVersion + directVersion} />
 
-        {/* Chosen domains checked on a timer, whether or not a SERP was read
-            (user, 2026-10-26: "In the Blocks tab, add the setting for it"). */}
+        {/* Chosen domains checked once, now, whether or not a SERP was read. On
+            a timer: the scheduled checks on the Overview. */}
         <DirectCheckCard projectId={id} reloadKey={geosVersion} onChanged={() => setDirectVersion(v => v + 1)} />
 
         {/* Where this project's own domains, found in the SERPs, are handed on
@@ -634,6 +642,17 @@ export default function ProjectPage() {
             onChanged={() => setSendsVersion(v => v + 1)}
           />
         </section>
+      </div>
+
+      {/* ---------------- Stats: how soon the AMP domains are blocked ---------------- */}
+      <div
+        role="tabpanel"
+        id="project-panel-stats"
+        aria-labelledby="project-tab-stats"
+        hidden={tab !== "stats"}
+        className={PANEL}
+      >
+        <ProjectAmpStats projectId={id} active={tab === "stats"} reloadKey={geosVersion + uploadsVersion} />
       </div>
 
       {/* ---------------- CSV uploads: what was uploaded, and removing one ---------------- */}

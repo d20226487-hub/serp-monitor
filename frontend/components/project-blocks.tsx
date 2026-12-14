@@ -444,7 +444,7 @@ export function ProjectBlocksCard({ projectId, reloadKey = 0 }: {
 /* ------------------------------------------------------------------ */
 
 /** The proxies that did not say PASS for a row, each with its own word. */
-function Failing({ r }: { r: BlockRow }) {
+export function Failing({ r }: { r: { geo: string; proxies: BlockRow["proxies"] } }) {
   const bad = Object.entries(r.proxies ?? {}).filter(([, status]) => !isPass(status));
   return (
     <div className="flex flex-wrap gap-1">
@@ -505,7 +505,7 @@ function FailingTable({ rows, amp, engine, why }: { rows: BlockRow[]; amp: boole
 // to a Google one because we use AMPs only for Google"): Google holds its main
 // domains and then the AMP ones, and Yandex follows with main domains only.
 
-function CountBadge({ n }: { n: number }) {
+export function CountBadge({ n }: { n: number }) {
   return (
     <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-semibold tabular-nums text-slate-700 dark:bg-slate-700 dark:text-slate-200">
       {n}
@@ -534,7 +534,7 @@ function EngineHeading({ engine, label, n, after }: { engine?: string; label: Re
 }
 
 /** Level 2: main domains / AMP domains, under an engine that has both. */
-function KindHeading({ children, n }: { children: ReactNode; n: number }) {
+export function KindHeading({ children, n }: { children: ReactNode; n: number }) {
   return (
     <h4 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
       {children}

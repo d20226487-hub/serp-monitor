@@ -9,11 +9,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app import demo_seed
+from app import amp_stats, demo_seed, group_checks
 from app.visibility import DEFAULT_WEIGHTS
 from app.db import Base
 from app.models import (
-    AmpDomain, AmpDomainSeen, AmpEndpoint, DomainProxyCheckLog, Job, JobRun, Project, Result, ToolDelivery,
+    AmpDomain, AmpDomainSeen, AmpEndpoint, AmpStatEvent, AmpStatTrack, CheckGroup, CheckGroupRun, DomainProxyCheckLog, Job, JobRun,
+    Project, Result, ToolDelivery,
 )
 from app.routers import project_positions as pp
 from app.routers import tools
@@ -112,3 +113,54 @@ def test_google_still_shows_yesterdays_amp_domain_older_than_the_check(db):
     old = next(h for h in row["hits"] if h["domain"] == "amp-one-sat.example")
     assert old["position"] == 7 and old["amp_period"]["to"] is not None
     assert old["amp_period"]["to"] < row["checked_at"]
+
+
+def test_its_stats_have_something_of_each_kind(db):
+    p = demo_seed.seed(db, NOW)
+    tracks = db.query(AmpStatTrack).filter(AmpStatTrack.project_id == p.id).all()
+    assert {t.status for t in tracks} == set(amp_stats.STATUSES)
+    assert {t.blocked_by for t in tracks} == {None, "checks", "user"}
+    assert any(amp_stats.at_first(t) for t in tracks)
+    assert sum(t.missed_at is not None for t in tracks) == 1
+    assert sum(t.status == "paused" for t in tracks) == 2
+    assert any(t.stage == "confirm" and t.status == "checking" for t in tracks)
+    assert all(t.last_failed <= t.last_total for t in tracks)
+    assert db.query(AmpStatEvent).filter(AmpStatEvent.at > NOW).count() == 0
+    speed, kept = amp_stats.ban_speed(tracks), amp_stats.kept_in_serps(db, p)
+    assert len(speed["by_domain"]) == 3 and all(r["avg_hours"] for r in speed["by_domain"])
+    assert (kept["left"], kept["still"], kept["max_days"]) == (10, 3, 9) and kept["gone"] > 0
+
+
+def test_its_amp_domains_are_never_sent(db, monkeypatch):
+    """Both GEOs are chosen, so the Stats tab looks like one in use — and a
+    period's check still asks nothing about it."""
+    p = demo_seed.seed(db, NOW)
+    assert list(amp_stats.chosen_geos(db, p)) == demo_seed.GEOS and amp_stats.made_up(db, p)
+    amp_stats.save_config(db, enabled=True, time="10:00", hours=24, periods=10, now=NOW)
+    monkeypatch.setattr(amp_stats, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr(amp_stats, "_ask", lambda *a, **k: pytest.fail("the demo was sent"))
+    before, checks = db.query(AmpStatTrack).count(), db.query(CheckGroupRun).count()
+    monkeypatch.setattr(group_checks, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    amp_stats.run(now=NOW + timedelta(hours=1))
+    db.expire_all()
+    assert amp_stats._read(db, amp_stats.KEY_STATE).get("moment")       # it did run
+    for (group,) in db.query(CheckGroup.id).all():
+        group_checks.run(group, NOW + timedelta(days=30))
+    assert db.query(CheckGroupRun).count() == checks                    # nor the scheduled checks
+    assert amp_stats._due(db).count() == 0 and db.query(AmpStatTrack).count() == before
+
+
+def test_its_scheduled_checks_show_each_case(db):
+    p = demo_seed.seed(db, NOW)
+    daily, weekly, spare = db.query(CheckGroup).filter(CheckGroup.project_id == p.id).order_by(CheckGroup.id)
+    sources = {d: (a["source"], a.get("problem", {}).get("status")) for d, a in group_checks.amps_of(daily).items()}
+    assert list(sources.values()) == [("rotator", None), ("rotator", None), ("failed", 403), ("manual", 500), ("none", None)]
+    last = {g.id: group_checks.result(db, db.query(CheckGroupRun).filter_by(group_id=g.id)
+                                      .order_by(CheckGroupRun.id.desc()).first()) for g in (daily, weekly, spare)}
+    found = last[daily.id]
+    assert [(u["domain"], u["problem"]["status"]) for u in found["amp_unknown"]] == [("partner-one.example", 403)]
+    assert found["rows"] and found["amp_rows"] and {r["money"] for r in found["rows"]} == {True, False}
+    assert last[weekly.id]["rows"] == [] and last[weekly.id]["checked"] == 2
+    assert spare.paused and last[spare.id]["checked"] == 0
+    refused = db.query(CheckGroupRun).filter_by(group_id=spare.id, stopped="refused").one()
+    assert (refused.done, refused.requests) == (3, 6)

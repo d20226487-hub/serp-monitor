@@ -16,8 +16,7 @@ from app import proxy_checker as pc
 from app.db import Base
 from app.models import AmpDomain, AmpEndpoint, Job, Project, ToolDelivery
 from app.routers import tools
-from app.routers.tools import DirectCheckIn, DirectCheckRunIn, get_direct_check, run_direct_check, update_direct_check
-from app.scheduler import direct_check_trigger
+from app.routers.tools import DirectCheckRunIn, get_direct_check, run_direct_check
 
 SITES = ["site-one.example", "site-two.example", "site-three.example"]
 
@@ -100,76 +99,13 @@ class TestTheProjectsGeos:
         assert pc.direct_to_send(db, p) == {"KG": ["site-one.example", "amp-one.example"]}
 
 
-@pytest.fixture
-def router(monkeypatch):
-    """The router without a scheduler or a connection behind it."""
-    timers = []
-    monkeypatch.setattr(tools, "upsert_direct_check_schedule", lambda p: timers.append(
-        (p.direct_check_enabled, p.direct_check_hours, p.direct_check_since)))
-    monkeypatch.setattr(tools, "direct_check_next_run", lambda project_id: None)
-    monkeypatch.setattr(pc, "connection", lambda: {"url": "", "token": ""})
-    return timers
-
-
-class TestTheSetting:
-    def test_off_until_switched_on(self, db, router):
+class TestTheCard:
+    def test_all_until_chosen(self, db):
         state = get_direct_check(project(db, geos=["KG"]).id, db)
-        assert (state["enabled"], state["hours"], state["domains"]) == (False, 24, None)
         assert state["project_domains"] == SITES and state["project_geos"] == ["KG"] and state["geos_set"] is True
-        assert state["geos"] is None
+        assert (state["domains"], state["geos"]) == (None, None)
 
-    def test_switching_on_sets_the_timer_from_now(self, db, router):
-        p = project(db)
-        before = datetime.now(timezone.utc).replace(tzinfo=None)
-        state = update_direct_check(p.id, DirectCheckIn(enabled=True, hours=6, domains=["site-two.example"]), db)
-        assert (state["enabled"], state["hours"], state["domains"]) == (True, 6, ["site-two.example"])
-        assert router[-1][:2] == (True, 6) and router[-1][2] >= before
-
-    def test_other_domains_leave_the_timer_where_it_is(self, db, router):
-        p = project(db)
-        update_direct_check(p.id, DirectCheckIn(enabled=True, hours=6), db)
-        since = router[-1][2]
-        update_direct_check(p.id, DirectCheckIn(enabled=True, hours=6, domains=["site-one.example"]), db)
-        assert router[-1][2] == since
-
-    def test_another_interval_restarts_it(self, db, router):
-        p = project(db)
-        update_direct_check(p.id, DirectCheckIn(enabled=True, hours=6), db)
-        p.direct_check_since = datetime(2026, 10, 1)
-        db.commit()
-        update_direct_check(p.id, DirectCheckIn(enabled=True, hours=12), db)
-        assert router[-1][2] > datetime(2026, 10, 1)
-
-    def test_null_is_all_again(self, db, router):
-        p = project(db, direct_check_domains=["site-one.example"])
-        state = update_direct_check(p.id, DirectCheckIn(enabled=True, hours=24, domains=None), db)
-        assert state["domains"] is None and p.direct_check_domains is None
-
-    def test_chosen_geos_and_null_is_all_again(self, db, router):
-        p = project(db, geos=["KG", "KZ"])
-        state = update_direct_check(p.id, DirectCheckIn(enabled=True, hours=24, geos=["kz"]), db)
-        assert state["geos"] == ["KZ"] and p.direct_check_geos == ["KZ"]
-        state = update_direct_check(p.id, DirectCheckIn(enabled=True, hours=24, geos=None), db)
-        assert state["geos"] is None and p.direct_check_geos is None
-
-    def test_only_the_projects_own_geos(self, db, router):
-        p = project(db, geos=["KG"])
-        with pytest.raises(HTTPException) as e:
-            update_direct_check(p.id, DirectCheckIn(enabled=True, hours=24, geos=["UZ"]), db)
-        assert e.value.status_code == 400 and p.direct_check_geos is None
-
-    def test_only_an_offered_interval(self, db, router):
-        with pytest.raises(HTTPException) as e:
-            update_direct_check(project(db).id, DirectCheckIn(enabled=True, hours=5), db)
-        assert e.value.status_code == 400
-
-    def test_only_the_projects_own_domains(self, db, router):
-        p = project(db)
-        with pytest.raises(HTTPException) as e:
-            update_direct_check(p.id, DirectCheckIn(enabled=True, hours=24, domains=["other.example"]), db)
-        assert e.value.status_code == 400 and p.direct_check_domains is None
-
-    def test_the_last_check_shown_is_one_without_a_serp(self, db, router):
+    def test_the_last_check_shown_is_one_without_a_serp(self, db):
         p = project(db)
         db.add_all([
             ToolDelivery(tool=pc.TOOL, project_id=p.id, trigger="direct", geo="KG", domains=[], ok=True,
@@ -183,7 +119,7 @@ class TestTheSetting:
 
 class TestCheckNow:
     """A one-time check (user: "I meant check now"): the domains picked on the
-    page, once, whether or not the timer is on or the choice saved."""
+    page, once."""
 
     def test_the_domains_picked_on_the_page_not_the_saved_ones(self, db):
         p = project(db, geos=["KG"], direct_check_domains=["site-one.example"])
@@ -199,24 +135,25 @@ class TestCheckNow:
     @pytest.fixture
     def sent(self, monkeypatch):
         calls = []
-        monkeypatch.setattr(tools, "direct_check_next_run", lambda project_id: None)
         monkeypatch.setattr(pc, "connection", lambda: {"url": "https://checker.invalid/api", "token": "t" * 12})
         monkeypatch.setattr(pc, "direct_check", lambda project_id, trigger, domains, geos, exclusive=False:
                             calls.append((trigger, domains, geos)) or [])
         return calls
 
     @pytest.mark.asyncio
-    async def test_with_the_timer_off(self, db, sent):
+    async def test_what_was_picked_is_remembered(self, db, sent):
         p = project(db, geos=["KG"])
         await run_direct_check(p.id, DirectCheckRunIn(domains=["site-two.example"], geos=["kg"]), db)
-        assert sent == [("direct_manual", ["site-two.example"], ["KG"])] and p.direct_check_enabled is False
+        assert sent == [("direct_manual", ["site-two.example"], ["KG"])]
+        state = get_direct_check(p.id, db)
+        assert (state["domains"], state["geos"]) == (["site-two.example"], ["KG"])
 
     @pytest.mark.asyncio
     async def test_null_is_all_and_no_body_is_the_saved_choice(self, db, sent):
         p = project(db, geos=["KG", "KZ"], direct_check_domains=["site-one.example"], direct_check_geos=["KZ"])
-        await run_direct_check(p.id, DirectCheckRunIn(domains=None, geos=None), db)
         await run_direct_check(p.id, None, db)
-        assert sent == [("direct_manual", None, None), ("direct_manual", ["site-one.example"], ["KZ"])]
+        await run_direct_check(p.id, DirectCheckRunIn(domains=None, geos=None), db)
+        assert sent == [("direct_manual", ["site-one.example"], ["KZ"]), ("direct_manual", None, None)]
 
     @pytest.mark.asyncio
     async def test_only_the_projects_own_domains(self, db, sent):
@@ -236,32 +173,6 @@ class TestCheckNow:
         with pytest.raises(HTTPException) as e:
             await run_direct_check(project(db).id, DirectCheckRunIn(domains=None), db)
         assert e.value.status_code == 409 and sent == []
-
-
-class TestTheTimer:
-    def test_ticks_at_whole_intervals_from_when_it_was_set(self):
-        trigger = direct_check_trigger(6, datetime(2026, 10, 26, 10, 0))
-        now = datetime(2026, 10, 26, 17, 30, tzinfo=timezone.utc)
-        assert trigger.get_next_fire_time(None, now) == datetime(2026, 10, 26, 22, 0, tzinfo=timezone.utc)
-
-    def test_a_restart_does_not_move_it(self):
-        since = datetime(2026, 10, 20, 8, 0)
-        for minutes in (1, 59, 61, 600):
-            now = datetime(2026, 10, 26, 8, 0, tzinfo=timezone.utc) + timedelta(minutes=minutes)
-            fire = direct_check_trigger(24, since).get_next_fire_time(None, now)
-            assert (fire.hour, fire.minute) == (8, 0)
-
-    def test_a_project_switched_off_sends_nothing(self, db, monkeypatch):
-        sent = []
-        monkeypatch.setattr(pc, "SessionLocal", sessionmaker(bind=db.get_bind()))
-        monkeypatch.setattr(pc, "direct_check", lambda project_id, trigger: sent.append((project_id, trigger)))
-        off, on = project(db), Project(name="On", domains=["site-one.example"], direct_check_enabled=True)
-        db.add(on)
-        db.commit()
-        pc.direct_check_tick(off.id)
-        pc.direct_check_tick(on.id)
-        pc.direct_check_tick(999)
-        assert sent == [(on.id, "direct")]
 
 
 class TestInBlocks:

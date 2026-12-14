@@ -11,7 +11,8 @@ For good — RETENTION_DAYS later, or at once from the trash: the jobs are kept
 with every run and result (deleting a folder must not delete what is filed in
 it), ungrouped and with their schedules switched OFF, so none of them starts
 spending by itself after a month. Everything that is the project's own goes:
-the project, its AMP Rotators and AMP history, the proxies' answers, its sends.
+the project, its AMP Rotators and AMP history, its scheduled checks, the
+proxies' answers, its sends.
 """
 from __future__ import annotations
 
@@ -22,12 +23,14 @@ from datetime import datetime, timedelta, timezone
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.orm import Session
 
-from . import scheduler
+from . import group_checks, scheduler
 from .amp_rotator import endpoint_time
 from .amp_rotator import remove_project as remove_amp_endpoints
 from .db import SessionLocal
+from .proxy_checker import forget_amp_stats, forget_check_groups
 from .models import (
-    AmpDomainSeen, AmpEndpoint, DomainProxyCheckLog, Job, JobRun, Project, Result, ToolDelivery,
+    AmpDomainSeen, AmpEndpoint, AmpStatTrack, CheckGroup, DomainProxyCheckLog, Job, JobRun, Project, Result,
+    ToolDelivery,
 )
 
 log = logging.getLogger(__name__)
@@ -68,7 +71,8 @@ def contents(db: Session, project: Project) -> dict:
         "results": db.query(Result.id).filter(Result.run_id.in_(runs)).count(),
         # Paused while it is in the trash.
         "scheduled_jobs": sorted(j.name for j in jobs if j.cron and j.schedule_enabled),
-        "sends_on_schedule": project.proxy_checker_mode == "daily" or bool(project.direct_check_enabled),
+        "sends_on_schedule": project.proxy_checker_mode == "daily",
+        "check_groups": count(CheckGroup),
         "amp_endpoints": count(AmpEndpoint),
         # Lost when it goes for good.
         "domains": len(project.domains or []),
@@ -76,6 +80,7 @@ def contents(db: Session, project: Project) -> dict:
         "clusters": len(project.keyword_clusters or {}),
         "notes": bool((project.notes or "").strip()),
         "amp_history": count(AmpDomainSeen),
+        "amp_stats": count(AmpStatTrack),
         "answers": count(DomainProxyCheckLog),
         "sends": count(ToolDelivery),
     }
@@ -87,6 +92,7 @@ def _pause(db: Session, project: Project) -> None:
     for (endpoint_id,) in db.query(AmpEndpoint.id).filter(AmpEndpoint.project_id == project.id).all():
         scheduler.remove_amp_rotator_schedule(endpoint_id)
     scheduler.remove_project_schedules(project.id)
+    group_checks.unschedule_project(db, project.id)
 
 
 def move_to_trash(db: Session, project: Project, now: datetime | None = None) -> None:
@@ -107,7 +113,7 @@ def restore(db: Session, project: Project) -> None:
     for endpoint in db.query(AmpEndpoint).filter(AmpEndpoint.project_id == project.id).all():
         scheduler.upsert_amp_rotator_schedule(endpoint.id, endpoint_time(endpoint))
     scheduler.upsert_proxy_checker_schedule(project)
-    scheduler.upsert_direct_check_schedule(project)
+    group_checks.restore_project(db, project.id)
 
 
 def purge(db: Session, project: Project) -> dict:
@@ -124,6 +130,8 @@ def purge(db: Session, project: Project) -> dict:
         .update({Job.project_id: None, Job.schedule_enabled: False}, synchronize_session=False)
     )
     remove_amp_endpoints(db, project_id)
+    forget_amp_stats(db, project_id)
+    forget_check_groups(db, project_id)
     for model in (DomainProxyCheckLog, ToolDelivery):
         db.query(model).filter(model.project_id == project_id).delete(synchronize_session=False)
     db.expire(project)

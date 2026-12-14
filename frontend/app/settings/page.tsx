@@ -22,6 +22,7 @@ import {
 import { Icon, IconName } from "@/components/icons";
 import { VisibilitySection } from "@/components/visibility-weights";
 import { ProxyCheckerSettings } from "@/components/proxy-checker";
+import { AmpStatsSettings } from "@/components/amp-stats";
 import { AmpRotatorSettings } from "@/components/amp-rotator";
 import { OpportunityFormula } from "@/lib/opportunity";
 
@@ -256,6 +257,7 @@ export default function SettingsPage() {
       >
         <ProxyCheckerSettings onError={setErr} />
         <AmpRotatorSettings onError={setErr} />
+        <AmpStatsSettings onError={setErr} />
       </div>
 
       {/* ---------------- SERP Monitor: SERP APIs, prices, locations ---------------- */}
