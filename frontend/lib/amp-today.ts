@@ -16,7 +16,7 @@
 // Dates are compared in the reader's own day, the same clock the card prints
 // them in.
 
-import { AmpEndpoint, ProjectAmpDomains } from "@/lib/api";
+import { AmpCheck, AmpEndpoint, ProjectAmpChecks, ProjectAmpDomains } from "@/lib/api";
 
 export type EndpointState = "never" | "failed" | "not_today" | "today";
 
@@ -54,4 +54,25 @@ export function notSwitched(data: ProjectAmpDomains, now: Date = new Date()): Ro
     data.endpoints.filter(e => endpointState(e, now) === "today").map(e => e.id),
   );
   return data.rows.filter(r => answeredToday.has(r.endpoint_id) && !isToday(r.since, now));
+}
+
+// How today's AMP domains did at the Proxy Checker (user, 2026-12-15: "show
+// which AMP domains is blocked inside the Today's AMP section").
+
+/** One AMP domain's answer in each country sends go to, in their order;
+ *  null = not checked there in the period. */
+export function ampCells(checks: ProjectAmpChecks, amp: string): { geo: string; check: AmpCheck | null }[] {
+  const mine = checks.checks[amp] ?? {};
+  return checks.geos.map(geo => ({ geo, check: mine[geo] ?? null }));
+}
+
+/** How many of the AMP domains some proxy did not pass in some country, and
+ *  how many were checked at all. */
+export function ampCheckCounts(checks: ProjectAmpChecks, amps: string[]): { notPass: number; checked: number } {
+  const unique = [...new Set(amps)];
+  const answers = unique.map(a => Object.values(checks.checks[a] ?? {}));
+  return {
+    notPass: answers.filter(list => list.some(c => c.kind === "not_pass")).length,
+    checked: answers.filter(list => list.length > 0).length,
+  };
 }

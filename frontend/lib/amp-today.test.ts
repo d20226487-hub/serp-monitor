@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AmpEndpoint, ProjectAmpDomains } from "@/lib/api";
-import { endpointState, isToday, notSwitched } from "@/lib/amp-today";
+import { ampCells, ampCheckCounts, endpointState, isToday, notSwitched } from "@/lib/amp-today";
 
 // Noon local time, so a few hours either way stay on the same local day
 // whatever time zone the tests run in.
@@ -54,5 +54,30 @@ describe("notSwitched", () => {
       ],
     };
     expect(notSwitched(data, NOW).map(r => r.domain)).toEqual(["same-as-before.example"]);
+  });
+});
+
+describe("today's AMP domains at the Proxy Checker", () => {
+  const at = "2026-12-15T04:00:00";
+  const checks = {
+    geos: ["KG", "KZ"],
+    checks: {
+      "amp-one.example": {
+        KG: { kind: "not_pass" as const, failing: ["KG - Provider A"], proxies: 3, checked_at: at },
+        KZ: { kind: "pass" as const, failing: [], proxies: 3, checked_at: at },
+      },
+      "amp-two.example": { KZ: { kind: "pass" as const, failing: [], proxies: 3, checked_at: at } },
+    },
+  };
+
+  it("gives every country, an unchecked one as null", () => {
+    expect(ampCells(checks, "amp-two.example").map(c => [c.geo, c.check?.kind ?? null]))
+      .toEqual([["KG", null], ["KZ", "pass"]]);
+    expect(ampCells(checks, "amp-three.example").every(c => c.check === null)).toBe(true);
+  });
+
+  it("counts a domain once, however many sites or countries", () => {
+    expect(ampCheckCounts(checks, ["amp-one.example", "amp-one.example", "amp-two.example", "amp-three.example"]))
+      .toEqual({ notPass: 1, checked: 2 });
   });
 });

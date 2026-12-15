@@ -331,6 +331,34 @@ class ToolDelivery(Base):
     sent_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class ProxyCheckerSend(Base):
+    """A project's send to the Proxy Checker, planned before its first request
+    (user, 2026-12-15: "make project sends continue after a restart"): every
+    request it is to make, and how many of them are done. A send a restart cut
+    short is the one with no `finished_at`; at start-up the rest of it is sent.
+    Scheduled checks and the AMP statistics keep their own (check_group_runs,
+    amp_stat_tracks)."""
+    __tablename__ = "proxy_checker_sends"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, index=True)
+    #: As on its tool_deliveries rows.
+    trigger: Mapped[str] = mapped_column(String(16))
+    run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: [[geo, [domain, …]], …]: the requests, in order.
+    plan: Mapped[list] = mapped_column(JSON, default=list)
+    #: How many of them are done and saved: the rest starts there.
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    give_up_after: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: How many times a restart cut it short and it went on.
+    resumed: Mapped[int] = mapped_column(Integer, default=0)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    #: Why it ended before its last request: "gave_up", "error", or, when the
+    #: rest was not sent after a restart, "gone" | "old" | "newer" | "no_connection".
+    stopped: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
 class DomainProxyCheckLog(Base):
     """Every answer the Proxy Checker gave about a domain in a country: a
     status per proxy, in its own names and words —

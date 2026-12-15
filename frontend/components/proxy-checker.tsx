@@ -528,6 +528,7 @@ export function SendingNote({ sending }: { sending: SendInProgress[] }) {
             s.trigger[x.trigger] ?? x.trigger, x.geos.join(", "), x.done, x.requests,
             serverTime(x.started_at)?.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) ?? "",
           )}
+          {x.resumed && <> {s.resumed}</>}
           {x.queued !== null && x.queued !== undefined && <> <strong>{s.queued(x.queued)}</strong></>}
         </p>
       ))}

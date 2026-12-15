@@ -133,7 +133,7 @@ from .app_settings import _get, _get_int, _set, _set_int
 from .db import SessionLocal
 from .models import (
     AmpDomain, AmpStatEvent, AmpStatTrack, CheckGroup, CheckGroupAnswer, CheckGroupRun, DomainProxyCheckLog, Job,
-    JobRun, Project, Result, ToolDelivery,
+    JobRun, Project, ProxyCheckerSend, Result, ToolDelivery,
 )
 from .positions_csv import counted_host, ours_index
 
@@ -597,6 +597,8 @@ def detach_project(db: Session, project_id: int) -> int:
     """
     forget_amp_stats(db, project_id)
     forget_check_groups(db, project_id)
+    # A predecessor's send cut short is not this project's to go on with.
+    db.query(ProxyCheckerSend).filter(ProxyCheckerSend.project_id == project_id).delete(synchronize_session=False)
     return sum(
         db.query(model).filter(model.project_id == project_id)
         .update({model.project_id: None}, synchronize_session=False)
@@ -682,6 +684,7 @@ def drop_old_exchanges_tick() -> None:
         n = drop_old_exchanges(db)
         if n:
             log.info("proxy checker: request and answer cleared from %d send(s) older than %d days", n, EXCHANGE_DAYS)
+        drop_old_sends(db)
         compact_if_worth_it(db)
     except Exception:  # noqa: BLE001
         db.rollback()
@@ -960,7 +963,9 @@ def in_progress(project_id: int) -> list[dict]:
     with _RUNNING_LOCK:
         entries = [dict(e) for _, e in sorted(_RUNNING.items()) if e["project_id"] == project_id]
     # `queued`: waiting in the queue, behind that many requests; None = not.
+    # `resumed`: a restart cut it short and it went on from where it was.
     return [{**{k: e[k] for k in ("trigger", "started_at", "geos", "requests", "done")},
+             "resumed": e.get("resumed", False),
              "queued": ahead(lambda w, n=e["number"]: w.get("send") == n)} for e in entries]
 
 
@@ -978,14 +983,34 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
     conn = connection()
     if not conn["url"] or not conn["token"] or not by_geo:
         return []
+    requests = [[geo, part] for geo, domains in by_geo.items() for part in batches(domains)]
+    with _sending(project.id, trigger, list(by_geo), requests=len(requests), exclusive=exclusive) as progress:
+        # Planned and saved before the first request goes, so that a restart
+        # can send the rest of it (see continue_send).
+        plan = ProxyCheckerSend(project_id=project.id, trigger=trigger, run_id=run_id, plan=requests,
+                                give_up_after=give_up_after, started_at=_now())
+        db.add(plan)
+        db.commit()
+        return _carry_out(db, project, plan, conn, progress, client)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _carry_out(db: Session, project: Project, plan: ProxyCheckerSend, conn: dict, progress: dict,
+               client: httpx.Client | None) -> list[ToolDelivery]:
+    """Make the plan's requests from `plan.done` on, each saved with the count
+    of those done. Ended — finished_at set — unless the app stops under it."""
+    trigger, run_id, give_up_after = plan.trigger, plan.run_id, plan.give_up_after
     # Which of the domains going out are AMP domains, and of what: the same
     # mappings that put them in the list a moment ago.
     parents = amp_parents(db, project)
     wait = timeout_minutes()
     out = []
-    requests = [(geo, part) for geo, domains in by_geo.items() for part in batches(domains)]
-    with _sending(project.id, trigger, list(by_geo), requests=len(requests), exclusive=exclusive) as progress:
-        for geo, domains in requests:
+    plan_id = plan.id
+    try:
+        for geo, domains in plan.plan[plan.done:]:
             sent = send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait,
                             who={"kind": "project", "project_id": project.id, "trigger": trigger,
                                  "send": progress["number"]},
@@ -1009,11 +1034,107 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
                 # side is said once per kind, on the Errors page.
                 log.error("the Proxy Checker put its own errors before its answer: %s", sent.noise)
             # This request is done: saved now, not when the last one is.
+            plan.done += 1
             db.commit()
             progress["done"] += 1
             if give_up_after and len(out) >= give_up_after and not any(r.ok for r in out[-give_up_after:]):
+                plan.stopped = "gave_up"
                 break
+        plan.finished_at = _now()
+        db.commit()
+    except Exception:
+        # A fault, not a restart: not gone on with at the next start-up.
+        db.rollback()
+        _end(db, plan_id, "error")
+        raise
     return out
+
+
+def _end(db: Session, plan_id: int, why: str | None) -> None:
+    db.query(ProxyCheckerSend).filter(ProxyCheckerSend.id == plan_id, ProxyCheckerSend.finished_at.is_(None)).update(
+        {ProxyCheckerSend.finished_at: _now(), ProxyCheckerSend.stopped: why}, synchronize_session=False)
+    db.commit()
+
+
+# --------------------------------------------------------------------------
+# A send a restart cut short
+# --------------------------------------------------------------------------
+
+#: How soon after start-up the rest is sent: the rotators are caught up with first.
+RESUME_AFTER = timedelta(minutes=1)
+#: The domains of an older send are not today's: the next send has them.
+RESUME_WITHIN = timedelta(hours=WINDOW_HOURS)
+_RESUME_PREFIX = "proxy-checker-resume-"
+
+
+#: Sends that carry everything the project's checks found in the last
+#: WINDOW_HOURS: a newer one has whatever an older send of found domains had.
+CARRY_ALL_FOUND = ("daily", "manual")
+
+
+def resume() -> None:
+    """At start-up, once the scheduler runs: every send a restart cut short
+    goes on a minute later, from its first request without an answer."""
+    from .scheduler import get_scheduler
+    from apscheduler.triggers.date import DateTrigger
+    db = SessionLocal()
+    try:
+        ids = [i for (i,) in db.query(ProxyCheckerSend.id).filter(ProxyCheckerSend.finished_at.is_(None))
+               .order_by(ProxyCheckerSend.id)]
+    finally:
+        db.close()
+    for send_id in ids:
+        get_scheduler().add_job(continue_send, trigger=DateTrigger(run_date=_now() + RESUME_AFTER, timezone="UTC"),
+                                id=f"{_RESUME_PREFIX}{send_id}", args=[send_id], replace_existing=True,
+                                misfire_grace_time=None)
+
+
+def continue_send(send_id: int, client: httpx.Client | None = None) -> None:
+    """The rest of a send a restart cut short (top-level, so the job store can
+    pickle it). Not sent, and said why, when the project is gone, the send is
+    older than RESUME_WITHIN, a newer daily send or «Send now» of the project
+    has started since (it carries what this one did: a missed daily send runs
+    at start-up), or the connection is not set. A check without a SERP always
+    goes on: what it carries was chosen by hand."""
+    db = SessionLocal()
+    try:
+        plan = db.get(ProxyCheckerSend, send_id)
+        if plan is None or plan.finished_at is not None:
+            return
+        project = live_project(db, plan.project_id)
+        conn = connection()
+        newer = [t for (t,) in db.query(ProxyCheckerSend.trigger).filter(
+            ProxyCheckerSend.project_id == plan.project_id, ProxyCheckerSend.id > plan.id)]
+        why = ("gone" if project is None else "old" if plan.started_at < _now() - RESUME_WITHIN
+               else "newer" if plan.trigger not in DIRECT_TRIGGERS and any(t in CARRY_ALL_FOUND for t in newer)
+               else "no_connection" if not conn["url"] or not conn["token"] else None)
+        if why is None and plan.done >= len(plan.plan):
+            _end(db, plan.id, None)
+            return
+        if why is not None:
+            log.info("proxy checker: the rest of send %s (project %s) is not sent: %s", plan.id, plan.project_id, why)
+            _end(db, plan.id, why)
+            return
+        plan.resumed += 1
+        db.commit()
+        log.info("proxy checker: send %s (project %s) goes on after a restart: %d of %d requests left",
+                 plan.id, plan.project_id, len(plan.plan) - plan.done, len(plan.plan))
+        geos = list(dict.fromkeys(g for g, _ in plan.plan))
+        with _sending(project.id, plan.trigger, geos, requests=len(plan.plan), exclusive=False) as progress:
+            progress.update(done=plan.done, started_at=plan.started_at, resumed=True)
+            _carry_out(db, project, plan, conn, progress, client)
+    except Exception:  # noqa: BLE001
+        log.exception("proxy checker: going on with send %s failed", send_id)
+    finally:
+        db.close()
+
+
+def drop_old_sends(db: Session, now: datetime | None = None) -> int:
+    """The plans of sends finished more than EXCHANGE_DAYS ago."""
+    cutoff = (now or _now()) - timedelta(days=EXCHANGE_DAYS)
+    n = db.query(ProxyCheckerSend).filter(ProxyCheckerSend.finished_at < cutoff).delete(synchronize_session=False)
+    db.commit()
+    return n
 
 
 def after_run(run_id: int) -> None:

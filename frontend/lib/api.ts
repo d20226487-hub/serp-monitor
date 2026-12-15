@@ -175,6 +175,16 @@ export type ProjectAmpDomains = {
 };
 
 /** The AMP domains the project's sites had in a period, the latest first. */
+/** An AMP domain's newest answer in one country: the Blocks tab's words for it. */
+export type AmpCheck = {
+  kind: "not_pass" | "pass" | "unchecked";
+  /** The proxies that did not say PASS. */
+  failing: string[];
+  proxies: number;
+  checked_at: string;
+};
+/** Today's AMP domains at the Proxy Checker in a period: domain → country → answer. */
+export type ProjectAmpChecks = { geos: string[]; checks: Record<string, Record<string, AmpCheck>> };
 export type ProjectAmpHistory = { rows: { domain: string; amp_domain: string; period: AmpPeriod }[] };
 
 /** The Blocks tab: one of the project's domains, in one country.
@@ -311,6 +321,8 @@ export type SendInProgress = {
   done: number;
   /** Waiting in the Proxy Checker's queue behind that many requests; null = not waiting. */
   queued: number | null;
+  /** A restart cut it short and it went on from where it was. */
+  resumed: boolean;
 };
 
 /** One request in the Proxy Checker's queue: whose it is. */
@@ -1211,6 +1223,10 @@ export const api = {
   fetchAmpEndpoint: (id: number) =>
     req<AmpRotatorState>(`/settings/tools/amp-rotator/endpoints/${id}/fetch`, { method: "POST" }),
   getProjectAmpDomains: (id: number) => req<ProjectAmpDomains>(`/projects/${id}/amp-domains`),
+  getProjectAmpChecks: (id: number, range: { start: string; end: string }) =>
+    req<ProjectAmpChecks>(
+      `/projects/${id}/amp-domains/checks?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`,
+    ),
   getProjectAmpHistory: (id: number, range: { start: string; end: string }) =>
     req<ProjectAmpHistory>(
       `/projects/${id}/amp-domains/history?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`,

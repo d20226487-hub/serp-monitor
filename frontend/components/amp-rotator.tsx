@@ -1,11 +1,13 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { api, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAmpDomains, ProjectAmpHistory } from "@/lib/api";
+import {
+  api, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAmpChecks, ProjectAmpDomains, ProjectAmpHistory,
+} from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle, inputClass } from "@/components/ui";
 import { Icon } from "@/components/icons";
-import { endpointState, isToday, notSwitched } from "@/lib/amp-today";
+import { ampCells, ampCheckCounts, endpointState, isToday, notSwitched } from "@/lib/amp-today";
 import { localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
 import { RangePicker } from "@/components/range-picker";
 import { useFirstRows } from "@/components/first-rows";
@@ -443,6 +445,8 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
   const [from, setFrom] = useState(() => toInputValue(new Date()));
   const [to, setTo] = useState(() => toInputValue(new Date()));
   const [history, setHistory] = useState<ProjectAmpHistory | null>(null);
+  // How today's AMP domains did at the Proxy Checker today.
+  const [checks, setChecks] = useState<ProjectAmpChecks | null>(null);
   const holdPlace = useHoldPlace();
   const today = preset === "today";
   // null while a custom range is half-typed, which is the signal not to query.
@@ -466,6 +470,16 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
       .catch(e => { if (!stale) setErr(e?.message ?? String(e)); });
     return () => { stale = true; };
   }, [projectId, today, range, data]);
+
+  // Read again after "Fetch now" as well (`data`): the AMP domains may be new.
+  useEffect(() => {
+    if (!data || data.rows.length === 0) return;
+    let stale = false;
+    api.getProjectAmpChecks(projectId, toQuery(rangeFor("today")))
+      .then(next => { if (!stale) setChecks(next); })
+      .catch(() => { if (!stale) setChecks(null); });
+    return () => { stale = true; };
+  }, [projectId, data]);
 
   // The page must not move under the chips when the table gets shorter.
   function pickPeriod(next: RangePreset) {
@@ -500,6 +514,8 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
   // beside "the 09:21 request failed" said two opposite things.
   const latest = data.rows.map(r => r.fetched_at).filter(Boolean).sort().pop();
   const several = data.endpoints.length > 1;
+  const counts = checks ? ampCheckCounts(checks, data.rows.map(r => r.amp_domain)) : null;
+  const clock = (iso: string) => serverTime(iso)?.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) ?? "";
 
   return (
     <Card
@@ -544,6 +560,13 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
             )}
           </Callout>
         )}
+        {today && counts && data.rows.length > 0 && (
+          <p className={counts.notPass > 0 ? "text-sm font-medium text-red-700 dark:text-red-400" : HINT}>
+            {counts.checked === 0 ? x.checksNone : counts.notPass > 0 ? x.checksNotPass(counts.notPass, counts.checked)
+              : x.checksAllPass(counts.checked)}{" "}
+            <span className="font-normal text-slate-500 dark:text-slate-400">{x.checksHint}</span>
+          </p>
+        )}
         {!today ? (
           range && history && <AmpHistoryTable rows={history.rows} />
         ) : data.rows.length === 0 ? (
@@ -557,6 +580,7 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
                   <th className={TH}>{x.col.amp}</th>
                   <th className={TH}>{x.col.since}</th>
                   {several && <th className={TH}>{x.col.rotator}</th>}
+                  {checks && <th className={TH}>{x.col.checked}</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -572,6 +596,27 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
                         : "font-semibold text-amber-700 dark:text-amber-400"
                     }`}>{shortTime(r.since)}</td>
                     {several && <td className={`${TD} break-all font-mono text-xs text-slate-600 dark:text-slate-400`}>{r.rotator}</td>}
+                    {checks && (
+                      <td className={`${TD} text-xs`}>
+                        <div className="space-y-1">
+                          {ampCells(checks, r.amp_domain).map(({ geo, check }) => (
+                            <div key={geo} className="flex flex-wrap items-center gap-1.5">
+                              <span className="w-6 font-mono text-slate-600 dark:text-slate-400">{geo}</span>
+                              {!check || check.kind === "unchecked" ? <span className={HINT}>{x.checkUnchecked}</span> : (
+                                <>
+                                  <Pill tone={check.kind === "not_pass" ? "bad" : "good"}>
+                                    {check.kind === "not_pass" ? x.checkNotPass(check.failing.length, check.proxies) : x.checkPass}
+                                  </Pill>
+                                  <span className={HINT}>
+                                    {check.failing.length > 0 && <>{check.failing.join(", ")} · </>}{clock(check.checked_at)}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

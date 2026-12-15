@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session
 from .. import amp_rotator as amp
 from ..db import get_db
 from ..live_projects import live_project, project_or_404, trashed_ids
-from ..models import AmpDomain, AmpEndpoint, Project
+from .. import blocks
+from .. import proxy_checker as pc
+from ..models import AmpDomain, AmpEndpoint, DomainProxyCheckLog, Project
 from ..scheduler import amp_rotator_next_run, remove_amp_rotator_schedule, upsert_amp_rotator_schedule
 from .project_positions import _parse_stamp
 
@@ -233,6 +235,35 @@ def project_amp_history(
     amp_rotator.named_between."""
     project = project_or_404(db, project_id)
     return {"rows": amp.named_between(db, project, _parse_stamp(start, "start"), _parse_stamp(end, "end"))}
+
+
+@router.get("/projects/{project_id}/amp-domains/checks")
+def project_amp_checks(
+    project_id: int,
+    start: str | None = Query(None, description="ISO-8601, inclusive"),
+    end: str | None = Query(None, description="ISO-8601, exclusive"),
+    db: Session = Depends(get_db),
+):
+    """Today's AMP domains at the Proxy Checker in a period: each one's newest
+    answer in each country, from the project's own sends — daily, after a
+    SERP check, by hand, without a SERP: the answers the Overview's Daily
+    Checks and the Blocks tab read. See blocks.amp_checks."""
+    project = project_or_404(db, project_id)
+    since, until = _parse_stamp(start, "start"), _parse_stamp(end, "end")
+    hosts = sorted({h for hs in pc.amp_of(db, project.id).values() for h in hs})
+    newest: dict[tuple[str, str], tuple[dict | None, object]] = {}
+    for i in range(0, len(hosts), 400):
+        q = db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, DomainProxyCheckLog.statuses,
+                     DomainProxyCheckLog.checked_at).filter(
+            DomainProxyCheckLog.project_id == project.id, DomainProxyCheckLog.domain.in_(hosts[i:i + 400]))
+        if since is not None:
+            q = q.filter(DomainProxyCheckLog.checked_at >= since)
+        if until is not None:
+            q = q.filter(DomainProxyCheckLog.checked_at < until)
+        for geo, domain, statuses, at in q.order_by(DomainProxyCheckLog.checked_at.desc(),
+                                                    DomainProxyCheckLog.id.desc()):
+            newest.setdefault((geo, domain), (statuses, at))
+    return blocks.amp_checks(newest, pc.send_geos(db, project))
 
 
 @router.post("/projects/{project_id}/amp-domains/refresh")

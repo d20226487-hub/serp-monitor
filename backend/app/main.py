@@ -14,6 +14,7 @@ from .amp_rotator import catch_up as amp_rotator_catch_up
 from .amp_rotator import remember_current as amp_rotator_remember_current
 from .amp_stats import resume as amp_stats_resume
 from .group_checks import resume as group_checks_resume
+from .proxy_checker import resume as proxy_checker_resume
 from .provider_locations import warm_up as warm_up_locations
 from .routers import (
     amp_rotator as amp_rotator_router, amp_stats as amp_stats_router, errors, export, group_checks as group_checks_router, jobs, keyword_volumes, locations, project_positions,
@@ -308,6 +309,9 @@ async def lifespan(_: FastAPI):
     amp_stats_resume()
     # And for the scheduled checks, with their timers.
     group_checks_resume()
+    # And for the project sends to the Proxy Checker: the rest of one a restart
+    # cut short.
+    proxy_checker_resume()
     try:
         yield
     finally:
