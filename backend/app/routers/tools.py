@@ -20,7 +20,7 @@ from ..amp_rotator import amp_periods, as_dates
 from ..amp_stats import made_up
 from ..db import get_db
 from ..live_projects import project_or_404
-from ..models import DomainProxyCheckLog, Project, ToolDelivery
+from ..models import CheckGroup, DomainProxyCheckLog, Project, ToolDelivery
 from ..scheduler import proxy_checker_next_run, upsert_proxy_checker_schedule
 from .project_positions import _parse_stamp, project_positions
 
@@ -63,6 +63,8 @@ class ProxyCheckerConnectionIn(BaseModel):
     timeout_minutes: int | None = None
     #: At most how many domains in one request. Omitted = unchanged.
     per_request: int | None = None
+    #: How many requests may be out at the same time. Omitted = unchanged.
+    at_once: int | None = None
 
 
 @router.get("/settings/tools/proxy-checker")
@@ -80,6 +82,7 @@ def get_proxy_checker(db: Session = Depends(get_db)):
         "timeout_range": [pc.TIMEOUT_MINUTES_MIN, pc.TIMEOUT_MINUTES_MAX],
         "per_request": pc.per_request(), "per_request_range": [pc.PER_REQUEST_MIN, pc.PER_REQUEST_MAX],
         "per_request_default": pc.DOMAINS_PER_REQUEST,
+        "at_once": pc.at_once(), "at_once_range": [pc.AT_ONCE_MIN, pc.AT_ONCE_MAX],
         "slowest": pc.slowest(db, leave_out=[p.id for p in db.query(Project).all() if made_up(db, p)]),
         "projects": projects, "deliveries": _recent(db),
     }
@@ -96,6 +99,8 @@ def update_proxy_checker(payload: ProxyCheckerConnectionIn, db: Session = Depend
             400, f"The wait must be {pc.TIMEOUT_MINUTES_MIN}–{pc.TIMEOUT_MINUTES_MAX} minutes")
     if payload.per_request is not None and not (pc.PER_REQUEST_MIN <= payload.per_request <= pc.PER_REQUEST_MAX):
         raise HTTPException(400, f"A request takes {pc.PER_REQUEST_MIN}–{pc.PER_REQUEST_MAX} domains")
+    if payload.at_once is not None and not (pc.AT_ONCE_MIN <= payload.at_once <= pc.AT_ONCE_MAX):
+        raise HTTPException(400, f"{pc.AT_ONCE_MIN}–{pc.AT_ONCE_MAX} requests at a time")
     pc.set_connection(url=url, token=payload.token)
     if payload.auto_after_run is not None:
         pc.set_auto_after_run(payload.auto_after_run)
@@ -103,7 +108,21 @@ def update_proxy_checker(payload: ProxyCheckerConnectionIn, db: Session = Depend
         pc.set_timeout_minutes(payload.timeout_minutes)
     if payload.per_request is not None:
         pc.set_per_request(payload.per_request)
+    if payload.at_once is not None:
+        pc.set_at_once(payload.at_once)
     return get_proxy_checker(db)
+
+
+@router.get("/settings/tools/proxy-checker/queue")
+def proxy_checker_queue(db: Session = Depends(get_db)):
+    """The requests out now and the ones waiting, in order, with whose they are."""
+    state = pc.queue_state()
+    projects = {p.id: p.name for p in db.query(Project.id, Project.name)}
+    groups = {g.id: g.name for g in db.query(CheckGroup.id, CheckGroup.name)}
+
+    def named(t: dict) -> dict:
+        return {**t, "project": projects.get(t["project_id"]), "group": groups.get(t["group_id"])}
+    return {**state, "active": [named(t) for t in state["active"]], "waiting": [named(t) for t in state["waiting"]]}
 
 
 @router.delete("/settings/tools/proxy-checker")

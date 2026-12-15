@@ -246,7 +246,7 @@ def slowest(db: Session, days: int = 30, leave_out: Iterable[int] = ()) -> dict 
     row = (db.query(ToolDelivery.duration_ms, ToolDelivery.domains)
            .filter(ToolDelivery.ok.is_(True), ToolDelivery.duration_ms.isnot(None),
                    or_(ToolDelivery.project_id.is_(None), ToolDelivery.project_id.notin_(list(leave_out))),
-                   ToolDelivery.sent_at >= datetime.utcnow() - timedelta(days=days))
+                   ToolDelivery.sent_at >= datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days))
            .order_by(ToolDelivery.duration_ms.desc()).first())
     return None if row is None else {"seconds": round(row[0] / 1000), "domains": len(row[1] or [])}
 
@@ -783,14 +783,110 @@ def record_statuses(db: Session, geo: str, sent: list[str], data: object, delive
     return len(answered)
 
 
+# --------------------------------------------------------------------------
+# The queue: one request at a time, whoever sends it
+# --------------------------------------------------------------------------
+# User, 2026-12-15: "build the queue". Before, every sender — a project's send,
+# each scheduled check, the AMP statistics — asked on its own, at the same time
+# as the others; the few requests that did overlap took twice as long. Now each
+# request waits for its turn here. A sender asks one request at a time and
+# comes back to the end of the line after each, so senders take turns by
+# themselves; one the user pressed a button for goes before the automatic ones.
+
+KEY_AT_ONCE = "proxy_checker_at_once"
+DEFAULT_AT_ONCE, AT_ONCE_MIN, AT_ONCE_MAX = 1, 1, 5
+
+_TURNS = threading.Condition()
+_ACTIVE: dict[int, dict] = {}
+_WAITING: list[dict] = []
+_TICKETS = itertools.count(1)
+#: The setting, read once and kept: nothing reads the database while holding
+#: the queue.
+_LIMIT: list[int] = []
+
+
+def at_once() -> int:
+    """How many requests may be out at the same time."""
+    if not _LIMIT:
+        _LIMIT.append(_get_int(KEY_AT_ONCE, DEFAULT_AT_ONCE, AT_ONCE_MIN, AT_ONCE_MAX))
+    return _LIMIT[0]
+
+
+def set_at_once(n: int) -> int:
+    n = _set_int(KEY_AT_ONCE, n, DEFAULT_AT_ONCE, AT_ONCE_MIN, AT_ONCE_MAX)
+    with _TURNS:
+        _LIMIT[:] = [n]
+        _TURNS.notify_all()
+    return n
+
+
+def _in_line() -> list[dict]:
+    return sorted(_WAITING, key=lambda t: (not t["urgent"], t["ticket"]))
+
+
+@contextmanager
+def turn(who: dict | None = None, *, urgent: bool = False) -> Iterator[dict]:
+    """Wait for this request's turn, and hold it while the request is out.
+    `who`: what is sending, for the page that shows the queue; `urgent`: the
+    user pressed a button for it."""
+    at_once()                                   # the setting, read before the queue is held
+    me = {**(who or {}), "ticket": next(_TICKETS), "urgent": urgent, "since": datetime.now(timezone.utc).replace(tzinfo=None)}
+    with _TURNS:
+        _WAITING.append(me)
+        try:
+            # Its place in the line against the requests that may go out now.
+            while _in_line().index(me) >= _LIMIT[0] - len(_ACTIVE):
+                _TURNS.wait(timeout=30)
+        finally:
+            _WAITING.remove(me)
+            _TURNS.notify_all()
+        me["started"] = datetime.now(timezone.utc).replace(tzinfo=None)
+        _ACTIVE[me["ticket"]] = me
+    try:
+        yield me
+    finally:
+        with _TURNS:
+            _ACTIVE.pop(me["ticket"], None)
+            _TURNS.notify_all()
+
+
+def ahead(match) -> int | None:
+    """For a sender waiting in line (`match(who)`): how many requests are before
+    it, out now or waiting; None if it is not waiting."""
+    with _TURNS:
+        line = _in_line()
+        for i, t in enumerate(line):
+            if match(t):
+                return len(_ACTIVE) + i
+    return None
+
+
+def queue_state() -> dict:
+    """What is out now and what waits, in order."""
+    keep = ("kind", "project_id", "group_id", "trigger", "urgent", "since", "started")
+    with _TURNS:
+        active = sorted(_ACTIVE.values(), key=lambda t: t["ticket"])
+        line = _in_line()
+    return {"at_once": at_once(), "active": [{k: t.get(k) for k in keep} for t in active],
+            "waiting": [{k: t.get(k) for k in keep} for t in line]}
+
+
 def send_one(url: str, token: str, geo: str, domains: list[str],
-             client: httpx.Client | None = None, *, wait_minutes: int = DEFAULT_TIMEOUT_MINUTES) -> Sent:
+             client: httpx.Client | None = None, *, wait_minutes: int = DEFAULT_TIMEOUT_MINUTES,
+             who: dict | None = None, urgent: bool = False) -> Sent:
     """One request, and everything about it worth keeping. Never raises: a
     failed request is an outcome to record, not a reason to fail the run that
     triggered it. The token is in the request that goes out and nowhere in
     what comes back from here — not even if the server echoes it.
     `wait_minutes`: how long the answer is waited for (the caller reads the
-    setting: nothing here touches the database)."""
+    setting: nothing here touches the database). It waits for its turn in
+    the queue first (`turn`); its time is counted from then."""
+    with turn(who, urgent=urgent):
+        return _send_one(url, token, geo, domains, client, wait_minutes)
+
+
+def _send_one(url: str, token: str, geo: str, domains: list[str], client: httpx.Client | None,
+              wait_minutes: int) -> Sent:
     body = request_body(geo, domains)
     headers = request_headers(token)
     # Kept with the mark where the token goes, by construction rather than by
@@ -846,7 +942,7 @@ def _sending(project_id: int, trigger: str, geos: list[str], *, exclusive: bool,
         if exclusive and any(e["project_id"] == project_id for e in _RUNNING.values()):
             raise Busy(project_id)
         number = next(_NUMBERS)
-        entry = {"project_id": project_id, "trigger": trigger, "geos": list(geos), "done": 0,
+        entry = {"number": number, "project_id": project_id, "trigger": trigger, "geos": list(geos), "done": 0,
                  "requests": len(geos) if requests is None else requests,
                  "started_at": datetime.now(timezone.utc).replace(tzinfo=None)}
         _RUNNING[number] = entry
@@ -863,7 +959,9 @@ def in_progress(project_id: int) -> list[dict]:
     finished (and saved)."""
     with _RUNNING_LOCK:
         entries = [dict(e) for _, e in sorted(_RUNNING.items()) if e["project_id"] == project_id]
-    return [{k: e[k] for k in ("trigger", "started_at", "geos", "requests", "done")} for e in entries]
+    # `queued`: waiting in the queue, behind that many requests; None = not.
+    return [{**{k: e[k] for k in ("trigger", "started_at", "geos", "requests", "done")},
+             "queued": ahead(lambda w, n=e["number"]: w.get("send") == n)} for e in entries]
 
 
 def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trigger: str,
@@ -888,7 +986,10 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
     requests = [(geo, part) for geo, domains in by_geo.items() for part in batches(domains)]
     with _sending(project.id, trigger, list(by_geo), requests=len(requests), exclusive=exclusive) as progress:
         for geo, domains in requests:
-            sent = send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait)
+            sent = send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait,
+                            who={"kind": "project", "project_id": project.id, "trigger": trigger,
+                                 "send": progress["number"]},
+                            urgent=trigger in MANUAL_TRIGGERS)
             row = ToolDelivery(tool=TOOL, project_id=project.id, run_id=run_id, trigger=trigger, geo=geo,
                                domains=domains, ok=sent.ok, status_code=sent.status_code, response=sent.excerpt,
                                request=sent.request, response_raw=sent.raw,
@@ -967,6 +1068,8 @@ def daily_send(project_id: int) -> None:
 #: How these sends are marked in tool_deliveries: by hand, or — on old rows —
 #: by the timer there was.
 DIRECT_TRIGGERS = ("direct", "direct_manual")
+#: Sends the user pressed a button for: first in the queue.
+MANUAL_TRIGGERS = ("manual", "direct_manual")
 
 
 def direct_domains(project_domains: list[str], chosen: list[str] | None) -> list[str]:

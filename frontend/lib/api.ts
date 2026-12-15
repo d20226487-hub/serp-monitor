@@ -289,6 +289,9 @@ export type ProxyCheckerConnection = {
   per_request_default: number;
   /** The longest answered request of the last 30 days; null = none. */
   slowest: { seconds: number; domains: number } | null;
+  /** How many requests may be out at the same time, and the range allowed. */
+  at_once: number;
+  at_once_range: [number, number];
   projects: {
     id: number; name: string; mode: ProxyCheckerMode; time: string | null;
     effective_mode: ProxyCheckerEffectiveMode;
@@ -306,7 +309,22 @@ export type SendInProgress = {
   requests: number;
   /** How many of them are finished — and already saved. */
   done: number;
+  /** Waiting in the Proxy Checker's queue behind that many requests; null = not waiting. */
+  queued: number | null;
 };
+
+/** One request in the Proxy Checker's queue: whose it is. */
+export type QueueEntry = {
+  kind: "project" | "group" | "stats" | null;
+  project_id: number | null; project: string | null;
+  group_id: number | null; group: string | null;
+  trigger: string | null;
+  /** The user pressed a button for it: it goes first. */
+  urgent: boolean;
+  since: string;
+  started: string | null;
+};
+export type ProxyCheckerQueue = { at_once: number; active: QueueEntry[]; waiting: QueueEntry[] };
 
 /** One project's Proxy Checker schedule. `time` is HH:MM in UTC. */
 export type ProjectProxyChecker = {
@@ -1154,7 +1172,8 @@ export const api = {
     return req<LocationRef[]>(`/lookup/locations?${qs}`);
   },
   getProxyChecker: () => req<ProxyCheckerConnection>("/settings/tools/proxy-checker"),
-  saveProxyChecker: (body: { url?: string; token?: string; auto_after_run?: boolean; timeout_minutes?: number; per_request?: number }) =>
+  getProxyCheckerQueue: () => req<ProxyCheckerQueue>("/settings/tools/proxy-checker/queue"),
+  saveProxyChecker: (body: { url?: string; token?: string; auto_after_run?: boolean; timeout_minutes?: number; per_request?: number; at_once?: number }) =>
     req<ProxyCheckerConnection>("/settings/tools/proxy-checker", { method: "PUT", body: JSON.stringify(body) }),
   clearProxyChecker: () =>
     req<ProxyCheckerConnection>("/settings/tools/proxy-checker", { method: "DELETE" }),

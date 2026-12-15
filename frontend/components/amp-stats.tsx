@@ -390,7 +390,7 @@ function Where({ data, projectId, onSaved }: {
         </div>
 
         <p className={HINT}>
-          {data.running && data.due > 0 ? x.runningNow(data.due)
+          {data.running && data.due > 0 ? <>{x.runningNow(data.due)}{data.queued !== null && <> {t.tools.proxyChecker.queued(data.queued)}</>}</>
             : data.due > 0 && retry ? x.retryAt(data.due, retry.toLocaleString())
               : next && x.nextRun(next.toLocaleString())}
         </p>

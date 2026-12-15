@@ -112,6 +112,8 @@ def project_stats(project_id: int, geo: str | None = Query(None), db: Session = 
         "geos": chosen,
         "has_rotator": db.query(AmpEndpoint.id).filter(AmpEndpoint.project_id == project.id).first() is not None,
         "next_run": st.next_run() if cfg.enabled else None, "running": st.running(),
+        # Its next request waits in the Proxy Checker's queue behind that many.
+        "queued": pc.ahead(lambda w: w.get("kind") == "stats"),
         "next_retry": st.next_retry() if cfg.enabled else None,
     }
     if not cfg.enabled:

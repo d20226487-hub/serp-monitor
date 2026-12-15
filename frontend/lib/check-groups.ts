@@ -87,6 +87,8 @@ export type CheckGroup = {
   starting: boolean;
   /** What the latest check got no answer about is being sent again. */
   resending: boolean;
+  /** Its next request waits in the Proxy Checker's queue behind that many; null = not. */
+  queued: number | null;
   domains: CheckGroupDomain[];
   /** The newest first. */
   runs: CheckGroupRun[];

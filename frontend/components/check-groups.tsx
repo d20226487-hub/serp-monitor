@@ -304,6 +304,7 @@ function GroupResult({ projectId, g, upTo, off, onCheck, onRest, onShown, onLoad
             <Icon name="refresh" className="h-3 w-3 animate-spin" />
             {running ? (running.requests === 0 ? x.runningAmps : x.running(running.done, running.requests))
               : g.resending && latest ? x.resending(latest.done, latest.requests) : x.starting}
+            {g.queued !== null && <> {t.tools.proxyChecker.queued(g.queued)}</>}
           </p>
         )}
         {err && <Callout tone="bad" icon="alert">{err}</Callout>}

@@ -87,6 +87,8 @@ type Base = {
   next_run: string | null;
   next_retry: string | null;
   running: boolean;
+  /** Its next request waits in the Proxy Checker's queue behind that many; null = not. */
+  queued: number | null;
 };
 export type AmpStatsOn = Base & {
   enabled: true;

@@ -364,7 +364,8 @@ def _ask(db: Session, conn: dict, project_id: int, geo: str, ids: list[int], wai
         return [], True
     domains = list(tracks)
     db.commit()                                 # nothing is held open while it is out
-    sent = pc.send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait)
+    sent = pc.send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait,
+                       who={"kind": "stats", "project_id": project_id})
     now = utcnow()
     db.add(ToolDelivery(tool=pc.TOOL, project_id=project_id, trigger=pc.STATS_TRIGGER, geo=geo, domains=domains,
                         ok=sent.ok, status_code=sent.status_code, response=sent.excerpt, request=sent.request,

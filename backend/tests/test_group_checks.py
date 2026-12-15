@@ -233,6 +233,26 @@ class TestTheCheck:
         assert db.query(CheckGroupRun).count() == 2 and db.query(CheckGroupAnswer).count() == 4
 
 
+def test_a_check_asked_for_by_hand_goes_first_in_the_queue(db, project, monkeypatch):
+    seen, real = [], pc.send_one
+
+    def send_one(*a, who=None, urgent=False, **kw):
+        seen.append((who["kind"], who["group_id"], urgent))
+        return real(*a, who=who, urgent=urgent, **kw)
+    monkeypatch.setattr(pc, "send_one", send_one)
+    g, c = group(db, project), Checker()
+    gc.run(g.id, FIRST, c.client)                               # its moment
+    gc.run(g.id, FIRST + timedelta(hours=1), c.client, by_hand=True)
+    gc.ask(g.id, "rest")                                        # a retry
+    gc.catch_up(g.id, c.client)
+    db.query(CheckGroupAnswer).delete()
+    db.commit()
+    gc.ask(g.id, "rest", by_hand=True)                          # «Допроверить»
+    gc.catch_up(g.id, c.client)
+    assert [u for _, _, u in seen] == [False, True, True] and {(k, i) for k, i, _ in seen} == {("group", g.id)}
+    assert not gc._BY_HAND
+
+
 class TestMoneyOnly:
     """User, 2026-12-15: "a checkbox which allows the user to send only money
     domains to Proxy Checker"."""

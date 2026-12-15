@@ -56,6 +56,8 @@ def _group(db: Session, g: CheckGroup) -> dict:
         # A check the user asked for is about to start; the latest is being
         # gone on with.
         "starting": gc.starting(g.id), "resending": "rest" in doing,
+        # Waiting in the Proxy Checker's queue, behind that many requests; None = not.
+        "queued": pc.ahead(lambda w: w.get("group_id") == g.id),
         # `manual`: the AMP domain entered by hand, used when none is found.
         "domains": [{"domain": d["domain"], "money": bool(d.get("money")), "manual": d.get("amp"),
                      "amp": amps.get(d["domain"])} for d in g.domains],
@@ -236,7 +238,7 @@ def catch_up(project_id: int, group_id: int, payload: CatchUpIn, later: Backgrou
     """Send what the latest check was made without, or got no answer about."""
     project = project_or_404(db, project_id)
     group = _one(db, project, group_id)
-    gc.ask(group.id, payload.what)
+    gc.ask(group.id, payload.what, by_hand=True)
     later.add_task(gc.catch_up, group.id)
     return _state(db, project)
 

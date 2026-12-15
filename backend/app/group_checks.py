@@ -251,7 +251,7 @@ def run(group_id: int, now: datetime | None = None, client: httpx.Client | None 
         db.commit()
         run_id = row.id
         _QUEUED.discard(group_id)                # its row says it from here on
-        _finish(db, run_id, _check(db, project, group, row, client, even_paused=was_paused))
+        _finish(db, run_id, _check(db, project, group, row, client, even_paused=was_paused, urgent=by_hand))
         _plan_retry(db, run_id, "refused", utcnow() + REFUSED_RETRY)
         prune(db, group_id)
         # One whose moment came while the user's was being made is made with it.
@@ -330,7 +330,7 @@ def to_send(domains: list[str], geos: list[str], amps: dict[str, dict]) -> dict[
 
 
 def _check(db: Session, project: Project, group: CheckGroup, row: CheckGroupRun,
-           client: httpx.Client | None, *, even_paused: bool = False) -> str | None:
+           client: httpx.Client | None, *, even_paused: bool = False, urgent: bool = False) -> str | None:
     """Make the check. Returns why it stopped before the end, if it did."""
     conn = pc.connection()
     if not (conn["url"] and conn["token"]):
@@ -341,7 +341,8 @@ def _check(db: Session, project: Project, group: CheckGroup, row: CheckGroupRun,
     requests = in_requests(to_send(names, row.geos, row.amps))
     row.requests = len(requests)
     db.commit()
-    return _send(db, conn, project.id, group.id, row.id, requests, parents_of(row), client, even_paused=even_paused)
+    return _send(db, conn, project.id, group.id, row.id, requests, parents_of(row), client, even_paused=even_paused,
+                 urgent=urgent)
 
 
 def parents_of(row: CheckGroupRun) -> dict[str, str]:
@@ -351,9 +352,11 @@ def parents_of(row: CheckGroupRun) -> dict[str, str]:
 
 
 def _send(db: Session, conn: dict, project_id: int, group_id: int, run_id: int, requests: list[tuple[str, list[str]]],
-          parents: dict[str, str], client: httpx.Client | None, *, even_paused: bool = False) -> str | None:
+          parents: dict[str, str], client: httpx.Client | None, *, even_paused: bool = False,
+          urgent: bool = False) -> str | None:
     """Make a check's requests, one after another, each saved as soon as it is
-    answered. Returns why it stopped before the last, if it did."""
+    answered. Returns why it stopped before the last, if it did. `urgent`: the
+    user pressed a button for it, so it goes first in the queue."""
     wait, silent = pc.timeout_minutes(), 0
     geos = list(dict.fromkeys(geo for geo, _ in requests))
     with pc._sending(project_id, pc.GROUP_TRIGGER, geos, requests=len(requests), exclusive=False) as progress:
@@ -365,7 +368,9 @@ def _send(db: Session, conn: dict, project_id: int, group_id: int, run_id: int, 
             if group is None or (group.paused and not even_paused) or live_project(db, project_id) is None:
                 return "paused"
             db.commit()
-            sent = pc.send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait)
+            sent = pc.send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait, urgent=urgent,
+                               who={"kind": "group", "project_id": project_id, "group_id": group_id,
+                                    "send": progress["number"]})
             now = utcnow()
             db.add(ToolDelivery(
                 tool=pc.TOOL, project_id=project_id, trigger=pc.GROUP_TRIGGER, geo=geo, domains=domains, ok=sent.ok,
@@ -407,10 +412,16 @@ _ASKED: dict[int, set[str]] = {}
 _CATCHING: dict[int, set[str]] = {}
 
 
-def ask(group_id: int, what: str) -> None:
+#: Groups whose `catch_up` the user asked for: first in the queue.
+_BY_HAND: set[int] = set()
+
+
+def ask(group_id: int, what: str, by_hand: bool = False) -> None:
     """Note that `catch_up` is wanted; whoever runs next does it."""
     with _LOCK:
         _ASKED.setdefault(group_id, set()).add(what)
+        if by_hand:
+            _BY_HAND.add(group_id)
 
 
 def catching_up(group_id: int) -> set[str]:
@@ -427,9 +438,11 @@ def catch_up(group_id: int, client: httpx.Client | None = None) -> None:
             if group_id not in _ASKED or group_id in _CHECKING or group_id in _CATCHING:
                 return
             what = _CATCHING[group_id] = _ASKED.pop(group_id)
+            urgent = group_id in _BY_HAND
+            _BY_HAND.discard(group_id)
         db = SessionLocal()
         try:
-            _catch_up(db, group_id, what, client)
+            _catch_up(db, group_id, what, client, urgent)
         except Exception:  # noqa: BLE001
             db.rollback()
             log.exception("scheduled checks: going on with the check of group %s failed", group_id)
@@ -477,7 +490,7 @@ def late_requests(late: dict[str, dict[str, list[str]]], geos: list[str]) -> lis
     return [(geo, part) for geo in geos for part in pc.batches([h for h, where in missing.items() if geo in where])]
 
 
-def _catch_up(db: Session, group_id: int, what: set[str], client: httpx.Client | None) -> None:
+def _catch_up(db: Session, group_id: int, what: set[str], client: httpx.Client | None, urgent: bool = False) -> None:
     group = db.get(CheckGroup, group_id)
     project = live_project(db, group.project_id) if group else None
     if project is None or made_up(db, project):
@@ -519,7 +532,8 @@ def _catch_up(db: Session, group_id: int, what: set[str], client: httpx.Client |
     db.commit()
     if not requests and not rest:
         return
-    stopped = _send(db, conn, project_id, group_id, run_id, requests, parents, client, even_paused=was_paused)
+    stopped = _send(db, conn, project_id, group_id, run_id, requests, parents, client, even_paused=was_paused,
+                    urgent=urgent)
     db.expire_all()
     row = db.get(CheckGroupRun, run_id)
     if row is None:                              # deleted meanwhile

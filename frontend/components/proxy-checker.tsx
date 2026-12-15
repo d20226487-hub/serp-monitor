@@ -2,7 +2,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  api, ProjectProxyChecker, ProxyCheckerConnection, ProxyCheckerMode, SendInProgress, ToolDelivery,
+  api, ProjectProxyChecker, ProxyCheckerConnection, ProxyCheckerMode, ProxyCheckerQueue, QueueEntry, SendInProgress, ToolDelivery,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle, inputClass } from "@/components/ui";
@@ -213,12 +213,15 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
   const [wait, setWait] = useState("");
   // At most how many domains go in one request, as typed.
   const [per, setPer] = useState("");
+  // How many requests may be out at the same time, as typed.
+  const [atOnce, setAtOnce] = useState("");
 
   function take(next: ProxyCheckerConnection) {
     setData(next);
     setUrl(next.url);
     setWait(String(next.timeout_minutes));
     setPer(String(next.per_request));
+    setAtOnce(String(next.at_once));
   }
 
   // Saved the moment it is clicked, on its own: the address and token above
@@ -244,6 +247,12 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
       onError(s.waitBad(lo, hi));
       return;
     }
+    const [alo, ahi] = data.at_once_range;
+    const together = Number(atOnce);
+    if (!Number.isInteger(together) || together < alo || together > ahi) {
+      onError(s.atOnceBad(alo, ahi));
+      return;
+    }
     const [plo, phi] = data.per_request_range;
     const perRequest = Number(per);
     if (!Number.isInteger(perRequest) || perRequest < plo || perRequest > phi) {
@@ -256,7 +265,7 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
       // the one that is saved", never "erase it".
       take(await api.saveProxyChecker({
         url: url.trim(), ...(token.trim() ? { token: token.trim() } : {}), timeout_minutes: minutes,
-        per_request: perRequest,
+        per_request: perRequest, at_once: together,
       }));
       setToken("");
       setMsg(t.common.saved);
@@ -372,6 +381,26 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
               );
             })()}
           </div>
+          {/* User, 2026-12-15: "build the queue" — one request at a time by
+              default, whoever sends it. */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{s.atOnce}</label>
+            <div className="w-24">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={data.at_once_range[0]}
+                max={data.at_once_range[1]}
+                step={1}
+                value={atOnce}
+                onChange={e => setAtOnce(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{s.atOnceHint(data.at_once_range[0], data.at_once_range[1])}</p>
+            {Number(atOnce) > 1 && <Callout tone="warn" icon="alert">{s.atOnceMore}</Callout>}
+          </div>
+          <QueueNow />
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" disabled={busy} onClick={save}>{t.common.save}</Button>
             <Button variant="danger" disabled={busy || !(hasToken || data.url)} onClick={clear}>{t.common.clear}</Button>
@@ -446,6 +475,46 @@ export function useWhileSending(
   }, [sending]);
 }
 
+/** The Proxy Checker's queue as it is now: what is out and what waits, read
+ *  again every few seconds while the page is open and seen. */
+const QHINT = "text-xs text-slate-500 dark:text-slate-400";
+
+function QueueNow() {
+  const { t } = useT();
+  const s = t.tools.proxyChecker;
+  const [q, setQ] = useState<ProxyCheckerQueue | null>(null);
+  useEffect(() => {
+    let stale = false;
+    const look = () => {
+      if (document.visibilityState !== "visible") return;
+      api.getProxyCheckerQueue().then(next => { if (!stale) setQ(next); }).catch(() => {});
+    };
+    look();
+    const timer = setInterval(look, 5000);
+    return () => { stale = true; clearInterval(timer); };
+  }, []);
+  if (!q) return null;
+  const who = (e: QueueEntry) => {
+    const name = e.kind === "group" ? s.queueGroup(e.group ?? "?", e.project ?? "?")
+      : e.kind === "stats" ? s.queueStats(e.project ?? "?")
+        : s.queueProject(e.project ?? "?", s.trigger[e.trigger ?? ""] ?? e.trigger ?? "");
+    // A project's send by hand says so in its name already.
+    return e.urgent ? `${name} · ${e.kind === "project" ? s.queueFirst : s.queueByHand}` : name;
+  };
+  const at = (iso: string | null) => serverTime(iso)?.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) ?? "";
+  return (
+    <div className="space-y-1 rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-800">
+      <div className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{s.queueTitle}</div>
+      {q.active.length === 0 && q.waiting.length === 0 ? <p className={QHINT}>{s.queueEmpty}</p> : (
+        <ol className="space-y-0.5">
+          {q.active.map((e, i) => <li key={`a${i}`}><strong>{s.queueOut}</strong> {who(e)} <span className={QHINT}>· {s.queueSince(at(e.started))}</span></li>)}
+          {q.waiting.map((e, i) => <li key={`w${i}`}>{i + 1}. {who(e)} <span className={QHINT}>· {s.queueWaits(at(e.since))}</span></li>)}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 /** "Sending now (KG, KZ): 1 of 4 requests done · started 12:03", one line per running send. */
 export function SendingNote({ sending }: { sending: SendInProgress[] }) {
   const { t } = useT();
@@ -459,6 +528,7 @@ export function SendingNote({ sending }: { sending: SendInProgress[] }) {
             s.trigger[x.trigger] ?? x.trigger, x.geos.join(", "), x.done, x.requests,
             serverTime(x.started_at)?.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) ?? "",
           )}
+          {x.queued !== null && x.queued !== undefined && <> <strong>{s.queued(x.queued)}</strong></>}
         </p>
       ))}
     </Callout>
