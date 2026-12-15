@@ -54,13 +54,25 @@ export type AmpStatKept = {
     geo: string; amp_domain: string; domain: string;
     /** Days, "2026-12-13". */
     replaced: string; last_seen: string;
-    days: number; still: boolean;
+    /** The first upload after `last_seen`, which no longer had it; null while it is still there. */
+    next_upload: string | null;
+    /** The least and the most it can have stayed: the uploads are not daily. Equal when they went day by day. */
+    days: number; days_max: number | null; still: boolean;
   }[];
   gone: number;
+  /** Of `gone`: the next upload came days later, so it may have stayed up to `gone_max` days. */
+  gone_unsure: number;
+  gone_max: number | null;
+  /** AMP only on days without an upload: nothing is known of them. */
+  unseen: number;
   left: number;
+  /** Of `left`: the ones whose day of leaving is known exactly. */
+  exact: number;
   still: number;
   avg_days: number | null;
+  avg_days_max: number | null;
   max_days: number | null;
+  max_days_max: number | null;
   newest_upload: string | null;
 };
 
@@ -149,6 +161,13 @@ export function hoursUntilCheck(check: string, rotators: string[], hours: number
 }
 
 /** Every operator named in a history, in order: its table's columns. */
+/** A stay in days, as the least and the most it can be, rounded to tenths;
+ *  one number when the two are the same. */
+export function daySpan(least: number, most: number | null): [number] | [number, number] {
+  const r = (n: number) => Math.round(n * 10) / 10;
+  return most === null || r(most) === r(least) ? [r(least)] : [r(least), r(most)];
+}
+
 export function operatorsOf(events: AmpStatEvent[]): string[] {
   return [...new Set(events.flatMap(e => Object.keys(e.statuses)))].sort((a, b) => a.localeCompare(b));
 }

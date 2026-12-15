@@ -4,7 +4,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import {
-  AmpStatAction, AmpStatLine, AmpStats, AmpStatsOn, AmpStatsSetting, AmpStatTrack, hoursUntilCheck, inBestUnit,
+  AmpStatAction, AmpStatLine, AmpStats, AmpStatsOn, AmpStatsSetting, AmpStatTrack, daySpan, hoursUntilCheck, inBestUnit,
 } from "@/lib/amp-stats";
 import { ampDay } from "@/lib/amp-period";
 import { serverMessage } from "@/lib/project-trash";
@@ -456,6 +456,11 @@ function KeptCard({ data }: { data: AmpStatsOn }) {
   const x = t.tools.ampStats;
   const k = data.kept;
   const { shown, more } = useFirstRows(k.rows);
+  const span = (least: number, most: number | null) => {
+    const s = daySpan(least, most);
+    return s.length === 1 ? x.daysShort(s[0]) : x.daysRange(s[0], s[1]);
+  };
+  const day = (d: string) => ampDay(`${d}T12:00:00`);
   return (
     <Card title={<SectionTitle icon="search">{x.keptTitle}</SectionTitle>}>
       <div className="space-y-4">
@@ -465,14 +470,25 @@ function KeptCard({ data }: { data: AmpStatsOn }) {
         </p>
         {k.newest_upload === null ? <Empty>{x.noUploads}</Empty> : (
           <>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <StatTile
                 label={x.avgKept} icon="clock"
-                value={k.avg_days === null ? "—" : x.daysShort(Math.round(k.avg_days * 10) / 10)}
-                hint={k.left > 0 ? x.keptOver(k.left, k.max_days ?? 0) : undefined}
+                value={k.avg_days === null ? "—" : span(k.avg_days, k.avg_days_max)}
+                hint={k.left > 0 ? (
+                  <>
+                    {x.keptOver(k.left, span(k.max_days ?? 0, k.max_days_max))}
+                    <br />{k.exact === k.left ? x.keptAllExact : x.keptExact(k.exact, k.left)}
+                  </>
+                ) : undefined}
               />
               <StatTile label={x.stillThere} value={k.still} icon="search" tone={k.still > 0 ? "warn" : "neutral"} hint={x.stillThereHint} />
-              <StatTile label={x.goneAtOnce} value={k.gone} icon="check" hint={x.goneAtOnceHint} />
+              <StatTile
+                label={x.goneAtOnce} value={k.gone} icon="check"
+                hint={k.gone_unsure > 0 ? x.goneUnsure(k.gone_unsure, k.gone_max ?? 0) : x.goneAtOnceHint}
+              />
+              <StatTile
+                label={x.unseen} value={k.unseen} icon="alert" tone={k.unseen > 0 ? "warn" : "neutral"} hint={x.unseenHint}
+              />
             </div>
             {k.rows.length === 0 ? <Empty>{x.keptEmpty}</Empty> : (
               <div className="overflow-x-auto">
@@ -489,12 +505,15 @@ function KeptCard({ data }: { data: AmpStatsOn }) {
                         <td className={`${TD} break-all font-mono text-xs`}>{r.amp_domain}</td>
                         <td className={`${TD} break-all font-mono text-xs`}>{r.domain}</td>
                         <td className={`${TD} font-mono text-xs`}>{r.geo}</td>
-                        <td className={`${TD} tabular-nums`}>{ampDay(`${r.replaced}T12:00:00`)}</td>
-                        <td className={`${TD} tabular-nums`}>{ampDay(`${r.last_seen}T12:00:00`)}</td>
+                        <td className={`${TD} tabular-nums`}>{day(r.replaced)}</td>
+                        <td className={`${TD} tabular-nums`}>
+                          {day(r.last_seen)}
+                          {r.next_upload && r.days_max !== r.days && <div className={HINT}>{x.nextUpload(day(r.next_upload))}</div>}
+                        </td>
                         <td className={`${TD} tabular-nums`}>
                           {r.still
                             ? <Pill tone="warn" icon="clock">{x.stillFor(r.days)}</Pill>
-                            : x.daysShort(r.days)}
+                            : span(r.days, r.days_max)}
                         </td>
                       </tr>
                     ))}

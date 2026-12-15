@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from .. import blocks
 from .. import proxy_checker as pc
 from ..amp_rotator import amp_periods, as_dates
+from ..amp_stats import made_up
 from ..db import get_db
 from ..live_projects import project_or_404
 from ..models import DomainProxyCheckLog, Project, ToolDelivery
@@ -60,6 +61,8 @@ class ProxyCheckerConnectionIn(BaseModel):
     auto_after_run: bool | None = None
     #: How long an answer is waited for, in minutes. Omitted = unchanged.
     timeout_minutes: int | None = None
+    #: At most how many domains in one request. Omitted = unchanged.
+    per_request: int | None = None
 
 
 @router.get("/settings/tools/proxy-checker")
@@ -75,6 +78,9 @@ def get_proxy_checker(db: Session = Depends(get_db)):
         # How long an answer is waited for, and the range it may be set in.
         "timeout_minutes": pc.timeout_minutes(),
         "timeout_range": [pc.TIMEOUT_MINUTES_MIN, pc.TIMEOUT_MINUTES_MAX],
+        "per_request": pc.per_request(), "per_request_range": [pc.PER_REQUEST_MIN, pc.PER_REQUEST_MAX],
+        "per_request_default": pc.DOMAINS_PER_REQUEST,
+        "slowest": pc.slowest(db, leave_out=[p.id for p in db.query(Project).all() if made_up(db, p)]),
         "projects": projects, "deliveries": _recent(db),
     }
 
@@ -88,11 +94,15 @@ def update_proxy_checker(payload: ProxyCheckerConnectionIn, db: Session = Depend
             pc.TIMEOUT_MINUTES_MIN <= payload.timeout_minutes <= pc.TIMEOUT_MINUTES_MAX):
         raise HTTPException(
             400, f"The wait must be {pc.TIMEOUT_MINUTES_MIN}–{pc.TIMEOUT_MINUTES_MAX} minutes")
+    if payload.per_request is not None and not (pc.PER_REQUEST_MIN <= payload.per_request <= pc.PER_REQUEST_MAX):
+        raise HTTPException(400, f"A request takes {pc.PER_REQUEST_MIN}–{pc.PER_REQUEST_MAX} domains")
     pc.set_connection(url=url, token=payload.token)
     if payload.auto_after_run is not None:
         pc.set_auto_after_run(payload.auto_after_run)
     if payload.timeout_minutes is not None:
         pc.set_timeout_minutes(payload.timeout_minutes)
+    if payload.per_request is not None:
+        pc.set_per_request(payload.per_request)
     return get_proxy_checker(db)
 
 

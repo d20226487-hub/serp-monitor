@@ -28,6 +28,7 @@ def _run(r: CheckGroupRun) -> dict:
     return {"id": r.id, "started_at": r.started_at, "finished_at": r.finished_at, "requests": r.requests,
             "done": r.done, "failed": r.failed, "stopped": r.stopped, "error": r.error, "blocked": r.blocked,
             "blocked_money": r.blocked_money, "unanswered": r.unanswered, "retry_at": r.retry_at,
+            "money_only": bool(r.money_only), "group_size": r.group_size,
             # It was gone on with by itself, or a pause called that off: it will not be.
             "retried": bool(r.retries) and r.retry_at is None}
 
@@ -44,6 +45,8 @@ def _group(db: Session, g: CheckGroup) -> dict:
     doing = gc.catching_up(g.id)
     return {
         "id": g.id, "name": g.name, "geos": g.geos, "hours": g.hours, "since": g.since, "paused": g.paused,
+        # Only the money domains are checked (they are what `checked` says).
+        "money_only": len(gc.checked(g)) < len(g.domains),
         "next_run": gc.next_moment(g), "amps_at": g.amps_at, "looking": gc.looking(g.id),
         # AMP domains entered by hand that the latest check was made without, by
         # their domain, and what asking about them takes; and whether AMP
@@ -65,7 +68,7 @@ def _state(db: Session, project: Project) -> dict:
         "groups": [_group(db, g) for g in db.query(CheckGroup).filter(CheckGroup.project_id == project.id)
                    .order_by(CheckGroup.id)],
         "project_geos": pc.project_geos(db, project), "connected": pc.connection_status()["connected"],
-        "hours_range": [gc.HOURS_MIN, gc.HOURS_MAX], "per_request": pc.DOMAINS_PER_REQUEST,
+        "hours_range": [gc.HOURS_MIN, gc.HOURS_MAX], "per_request": pc.per_request(),
         "max_domains": gc.MAX_DOMAINS,
         # The demo: its groups can be tried, and nothing is ever sent.
         "made_up": made_up(db, project),
@@ -93,6 +96,8 @@ class GroupIn(BaseModel):
     hours: int
     #: The first check; the others follow every `hours`.
     since: datetime
+    #: Check only the money domains (and their AMP domains).
+    money_only: bool = False
 
 
 def _take(db: Session, project: Project, group: CheckGroup, payload: GroupIn) -> None:
@@ -128,6 +133,7 @@ def _take(db: Session, project: Project, group: CheckGroup, payload: GroupIn) ->
         group.last_moment = None
     group.name, group.domains, group.geos = name, list(domains.values()), geos
     group.hours, group.since = payload.hours, since
+    group.money_only = payload.money_only and any(d["money"] for d in domains.values())
     group.amps = {d: a for d, a in (group.amps or {}).items() if d in domains}
 
 
@@ -156,7 +162,7 @@ def edit_group(project_id: int, group_id: int, payload: GroupIn, later: Backgrou
     _take(db, project, group, payload)
     db.commit()
     gc.schedule(group)
-    if any(d["domain"] not in (group.amps or {}) for d in group.domains):
+    if any(d["domain"] not in (group.amps or {}) for d in gc.checked(group)):
         later.add_task(gc.look_again, group.id)
     return _state(db, project)
 

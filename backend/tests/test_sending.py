@@ -180,6 +180,41 @@ class TestInRequestsOfThree:
         assert pc.batches(self.EIGHT[:3]) == [self.EIGHT[:3]] and pc.batches([]) == []
         assert pc.DOMAINS_PER_REQUEST == 3
 
+    def test_the_user_sets_how_many(self, Session, monkeypatch):
+        """User, 2026-12-15: "let the user specify how many domains to send in
+        one request". Kept within the range, and every sender goes by it."""
+        from app import app_settings
+        monkeypatch.setattr(app_settings, "SessionLocal", Session)
+        assert pc.per_request() == 3
+        assert pc.set_per_request(5) == 5 and pc.per_request() == 5
+        assert pc.batches(self.EIGHT) == [self.EIGHT[0:5], self.EIGHT[5:8]]
+        assert pc.batches(self.EIGHT, 2)[0] == self.EIGHT[0:2]
+        assert pc.set_per_request(99) == pc.PER_REQUEST_MAX and pc.set_per_request(0) == pc.PER_REQUEST_MIN
+
+    def test_the_setting_through_the_page(self, Session, monkeypatch):
+        from app import app_settings
+        monkeypatch.setattr(app_settings, "SessionLocal", Session)
+        with Session() as db:
+            with pytest.raises(HTTPException) as e:
+                tools.update_proxy_checker(tools.ProxyCheckerConnectionIn(per_request=11), db)
+            assert e.value.status_code == 400 and pc.per_request() == 3
+            got = tools.update_proxy_checker(tools.ProxyCheckerConnectionIn(per_request=4), db)
+            assert (got["per_request"], got["per_request_range"], got["per_request_default"]) == (4, [1, 10], 3)
+
+    def test_the_slowest_request_leaves_out_the_demo_and_failures(self, Session):
+        from datetime import datetime, timedelta
+        real, demo = make_project(Session), make_project(Session, "Demo")
+        now = datetime.utcnow()
+        with Session() as db:
+            assert pc.slowest(db) is None
+            for project, ok, ms, ago in ((real, True, 40_000, 1), (real, True, 90_000, 40), (real, False, 119_000, 1),
+                                         (demo, True, 110_000, 1), (real, True, 30_000, 2)):
+                db.add(ToolDelivery(tool=pc.TOOL, project_id=project, trigger="direct", geo="KZ",
+                                    domains=["a.example", "b.example", "c.example"], ok=ok, duration_ms=ms,
+                                    sent_at=now - timedelta(days=ago)))
+            db.commit()
+            assert pc.slowest(db, leave_out=[demo]) == {"seconds": 40, "domains": 3}
+
     def test_one_after_another_each_saved_and_counted(self, Session, connected, monkeypatch):
         project_id = make_project(Session)
         asked = []

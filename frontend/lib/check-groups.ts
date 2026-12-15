@@ -59,6 +59,9 @@ export type CheckGroupRun = {
   retry_at: string | null;
   /** They were, or a pause called it off: they will not be. */
   retried: boolean;
+  /** Made of the money domains only, of `group_size` in the group then. */
+  money_only: boolean;
+  group_size: number | null;
 };
 
 export type CheckGroup = {
@@ -69,6 +72,8 @@ export type CheckGroup = {
   /** The first check; the others follow every `hours`. */
   since: string;
   paused: boolean;
+  /** Only the money domains, and their AMP domains, are checked. */
+  money_only: boolean;
   next_run: string | null;
   amps_at: string | null;
   /** The AMP domains are being looked up now. */
@@ -105,6 +110,7 @@ export type CheckGroupIn = {
   geos: string[];
   hours: number;
   since: string;
+  money_only: boolean;
 };
 
 export type CheckGroupRow = {
@@ -169,6 +175,13 @@ export function domainStatuses(r: CheckGroupResult): Map<string, DomainStatus> {
 
 /** The intervals offered; any other number of hours is "own". */
 export const USUAL_HOURS = [12, 24, 168];
+
+/** How many domains a check sends: the money ones, if only those are to be
+ *  and there are any; else all. */
+export function checkedCount(domains: { money: boolean }[], moneyOnly: boolean): number {
+  const money = domains.filter(d => d.money).length;
+  return moneyOnly && money > 0 ? money : domains.length;
+}
 
 /** The most requests one check can take: an AMP domain may go with each
  *  domain, and each GEO is asked about on its own. */

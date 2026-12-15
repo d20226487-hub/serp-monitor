@@ -454,15 +454,43 @@ def test_how_soon_by_main_domain_without_the_ones_blocked_before_the_first_check
 
 def test_how_long_replaced_ones_stay_in_the_serps():
     d = lambda n: date(2026, 12, n)  # noqa: E731
+    daily = [d(n) for n in range(1, 9)]
     got = st.kept(
-        {"left.example": (SITE, d(1)), "still.example": (SITE, d(2)), "gone.example": (SITE, d(2)),
-         "early.example": (SITE, d(9))},
+        {"left.example": (SITE, d(1), d(1)), "still.example": (SITE, d(2), d(2)), "gone.example": (SITE, d(2), d(2)),
+         "early.example": (SITE, d(9), d(9))},
         {("KZ", "left.example"): [d(1), d(3), d(5)], ("KZ", "still.example"): [d(8)], ("KZ", "gone.example"): [d(2)],
          ("KZ", "early.example"): [d(8)], ("KZ", "todays.example"): [d(8)]},
-        {"KZ": d(8)})
-    assert [(r["amp_domain"], r["days"], r["still"]) for r in got["rows"]] == [
-        ("still.example", 6, True), ("left.example", 4, False)]
-    assert (got["avg_days"], got["left"], got["still"], got["gone"]) == (4, 1, 1, 1)
+        {"KZ": daily})
+    assert [(r["amp_domain"], r["days"], r["days_max"], r["still"]) for r in got["rows"]] == [
+        ("still.example", 6, None, True), ("left.example", 4, 4, False)]
+    assert (got["avg_days"], got["avg_days_max"], got["left"], got["exact"], got["still"], got["gone"],
+            got["gone_unsure"], got["unseen"]) == (4, 4, 1, 1, 1, 1, 0, 0)
+
+
+def test_days_without_an_upload_make_a_range_not_a_guess():
+    """Uploads Mon-Fri only (user: "We do not upload on weekends")."""
+    d = lambda n: date(2026, 12, n)  # noqa: E731
+    weekdays = [d(n) for n in (7, 8, 9, 10, 11, 14, 15, 16)]          # 12-13 is a weekend
+    got = st.kept(
+        {
+            # Seen on Friday the 11th, not on Monday the 14th: left on the 12th, 13th or 14th.
+            "fri.example": (SITE, d(8), d(9)),
+            # Replaced over the weekend, not on Monday: maybe it never stayed, maybe two days.
+            "wknd.example": (SITE, d(10), d(12)),
+            # Replaced on Monday, gone from Tuesday's upload: gone at once, for sure.
+            "mon.example": (SITE, d(11), d(14)),
+            # AMP only on Saturday and Sunday: no upload ever had a chance to show it.
+            "unseen.example": (SITE, d(12), d(13)),
+            # Named before the first upload: not a gap, just before the history.
+            "before.example": (SITE, d(1), d(2)),
+        },
+        {("KZ", "fri.example"): [d(9), d(10), d(11)], ("KZ", "wknd.example"): [d(11)], ("KZ", "mon.example"): [d(14)]},
+        {"KZ": weekdays})
+    (row,) = got["rows"]
+    assert (row["amp_domain"], row["days"], row["days_max"], row["next_upload"]) == ("fri.example", 2, 4, d(14))
+    assert (got["avg_days"], got["avg_days_max"], got["exact"], got["max_days"], got["max_days_max"]) == (2, 4, 0, 2, 4)
+    assert (got["gone"], got["gone_unsure"], got["gone_max"]) == (2, 1, 1)
+    assert got["unseen"] == 1
 
 
 def test_only_uploaded_google_serps_count(db):
@@ -485,7 +513,9 @@ def test_only_uploaded_google_serps_count(db):
     serp(6, "amp-a.example", uploaded=False)
     serp(7, "amp-a.example", engine="yandex")
     got = st.kept_in_serps(db, p)
-    assert [(r["geo"], r["amp_domain"], r["days"], r["still"]) for r in got["rows"]] == [("KZ", "amp-a.example", 2, False)]
+    # Uploads on the 3rd and the 5th: it left on the 4th or the 5th.
+    assert [(r["geo"], r["amp_domain"], r["days"], r["days_max"], r["still"]) for r in got["rows"]] == [
+        ("KZ", "amp-a.example", 2, 3, False)]
     assert got["newest_upload"] == date(2026, 12, 5) and st.kept_in_serps(db, p, "KG")["rows"] == []
 
 

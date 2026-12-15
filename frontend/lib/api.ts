@@ -283,6 +283,12 @@ export type ProxyCheckerConnection = {
   /** How long an answer is waited for, in minutes, and the range allowed. */
   timeout_minutes: number;
   timeout_range: [number, number];
+  /** At most how many domains in one request, the range allowed, and the default. */
+  per_request: number;
+  per_request_range: [number, number];
+  per_request_default: number;
+  /** The longest answered request of the last 30 days; null = none. */
+  slowest: { seconds: number; domains: number } | null;
   projects: {
     id: number; name: string; mode: ProxyCheckerMode; time: string | null;
     effective_mode: ProxyCheckerEffectiveMode;
@@ -1148,7 +1154,7 @@ export const api = {
     return req<LocationRef[]>(`/lookup/locations?${qs}`);
   },
   getProxyChecker: () => req<ProxyCheckerConnection>("/settings/tools/proxy-checker"),
-  saveProxyChecker: (body: { url?: string; token?: string; auto_after_run?: boolean; timeout_minutes?: number }) =>
+  saveProxyChecker: (body: { url?: string; token?: string; auto_after_run?: boolean; timeout_minutes?: number; per_request?: number }) =>
     req<ProxyCheckerConnection>("/settings/tools/proxy-checker", { method: "PUT", body: JSON.stringify(body) }),
   clearProxyChecker: () =>
     req<ProxyCheckerConnection>("/settings/tools/proxy-checker", { method: "DELETE" }),

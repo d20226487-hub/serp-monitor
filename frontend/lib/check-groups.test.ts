@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { CheckGroupResult, CheckGroupRun, byMonth, changedAmps, defaultRun, domainStatuses, markPasted, nextCheck, pastedDomains, problemFacts, requestsPerCheck, toLocalInput } from "./check-groups";
+import { checkedCount } from "./check-groups";
 
 const run = (id: number, finished: string | null): CheckGroupRun =>
-  ({ id, started_at: "2026-12-13T09:00:00", finished_at: finished, requests: 1, done: 0, failed: 0, stopped: null, error: null, blocked: null, blocked_money: null, unanswered: null, retry_at: null, retried: false });
+  ({ id, started_at: "2026-12-13T09:00:00", finished_at: finished, requests: 1, done: 0, failed: 0, stopped: null, error: null, blocked: null, blocked_money: null, unanswered: null, retry_at: null, retried: false, money_only: false, group_size: null });
 
 describe("scheduled checks", () => {
   it("counts the most a check can send: an AMP domain with each, each GEO apart", () => {
@@ -75,5 +76,14 @@ describe("scheduled checks", () => {
     expect(defaultRun([run(3, null), run(2, "2026-12-12T09:01:00")])?.id).toBe(2);
     expect(defaultRun([run(3, null)])?.id).toBe(3);
     expect(defaultRun([])).toBeNull();
+  });
+});
+
+describe("checkedCount", () => {
+  const ds = [{ money: true }, { money: false }, { money: false }];
+  it("only the money ones when asked and there are any", () => {
+    expect(checkedCount(ds, true)).toBe(1);
+    expect(checkedCount(ds, false)).toBe(3);
+    expect(checkedCount(ds.map(() => ({ money: false })), true)).toBe(3);
   });
 });

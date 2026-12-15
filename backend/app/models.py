@@ -549,6 +549,9 @@ class CheckGroup(Base):
     #: Domain → what was last found of its AMP domain (amphtml.look).
     amps: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     amps_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: Only the money domains, and their AMP domains, are checked; the others
+    #: stay in the group (user, 2026-12-15). Means nothing with none marked.
+    money_only: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -565,6 +568,9 @@ class CheckGroupRun(Base):
     geos: Mapped[list] = mapped_column(JSON, default=list)
     domains: Mapped[list] = mapped_column(JSON, default=list)
     amps: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    #: Made of the money domains only: `domains` are those, of `group_size`.
+    money_only: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
+    group_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
     #: The requests it takes, those made, and those refused or not answered.
     requests: Mapped[int] = mapped_column(Integer, default=0)
     done: Mapped[int] = mapped_column(Integer, default=0)

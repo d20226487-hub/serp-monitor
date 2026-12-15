@@ -7,7 +7,7 @@ import { useT } from "@/lib/i18n";
 import { serverMessage } from "@/lib/project-trash";
 import {
   AmpDrafts, AmpProblem, CheckGroup, CheckGroupDomain, CheckGroupIn, CheckGroupResult, CheckGroupRow, CheckGroupRun, CheckGroups, USUAL_HOURS, Verdict,
-  byMonth, changedAmps, defaultRun, domainStatuses, isBusy, keepDrafts, markPasted, nextCheck, pastedDomains, problemFacts, readDrafts, requestsPerCheck, toLocalInput,
+  byMonth, changedAmps, checkedCount, defaultRun, domainStatuses, isBusy, keepDrafts, markPasted, nextCheck, pastedDomains, problemFacts, readDrafts, requestsPerCheck, toLocalInput,
 } from "@/lib/check-groups";
 import { byGeo } from "@/lib/engine-groups";
 import { Button, Callout, Card, FilterChip, Pill, SectionTitle, inputClass, serverTime } from "@/components/ui";
@@ -291,7 +291,7 @@ function GroupResult({ projectId, g, upTo, off, onCheck, onRest, onShown, onLoad
             onClick={() => {
               // Both are about the latest check, so that is the one to look at.
               if (rest) { setPicked(null); onRest(); }
-              else if (window.confirm(x.checkNowConfirm(g.domains.length, upTo))) { setPicked(null); onCheck(); }
+              else if (window.confirm(x.checkNowConfirm(checkedCount(g.domains, g.money_only), upTo))) { setPicked(null); onCheck(); }
             }}
           >
             {rest ? x.checkRest(rest) : x.checkNow}
@@ -324,6 +324,9 @@ function GroupResult({ projectId, g, upTo, off, onCheck, onRest, onShown, onLoad
                   </p>
                 )}
               </Callout>
+            )}
+            {shown.money_only && shown.group_size !== null && (
+              <p className={HINT}>{x.moneyOnlyRun(shown.domains.length, shown.group_size)}</p>
             )}
             <p className={HINT}>
               {answered > 0 && <>{x.checked(shown.checked, shown.asked, shown.amp_checked, shown.amp_asked)}{" "}</>}
@@ -526,6 +529,7 @@ function GroupForm({ data, group, onSave, onClose }: {
   const [name, setName] = useState(group?.name ?? "");
   const [text, setText] = useState(group?.domains.map(d => d.domain).join("\n") ?? "");
   const [money, setMoney] = useState<Set<string>>(() => new Set(group?.domains.filter(d => d.money).map(d => d.domain)));
+  const [moneyOnly, setMoneyOnly] = useState(group?.money_only ?? false);
   const [geos, setGeos] = useState<string[]>(group?.geos ?? (data.project_geos.length === 1 ? data.project_geos : []));
   const [hours, setHours] = useState(String(group?.hours ?? 24));
   const [own, setOwn] = useState(group ? !USUAL_HOURS.includes(group.hours) : false);
@@ -539,6 +543,8 @@ function GroupForm({ data, group, onSave, onClose }: {
   const [err, setErr] = useState<string | null>(null);
 
   const { domains, rejected } = useMemo(() => pastedDomains(text), [text]);
+  const marked = domains.filter(d => money.has(d)).length;
+  const sent = moneyOnly && marked > 0 ? marked : domains.length;
   // One of the group's GEOs may have left the project since.
   const offered = [...data.project_geos, ...(group?.geos ?? []).filter(g => !data.project_geos.includes(g))];
   const h = Number(hours);
@@ -556,6 +562,7 @@ function GroupForm({ data, group, onSave, onClose }: {
     try {
       await onSave({
         name, geos, hours: h, since: first.toISOString(), domains: domains.map(d => ({ domain: d, money: money.has(d) })),
+        money_only: moneyOnly && marked > 0,
       });
       onClose();
     } catch (e) {
@@ -600,6 +607,17 @@ function GroupForm({ data, group, onSave, onClose }: {
 
       {domains.length > 0 && (
         <MoneyPicker domains={domains} money={money} onChange={setMoney} />
+      )}
+      {/* User, 2026-12-15: "choosing at least one domain as money, the checkbox
+          appears which allows the user to send only money domains". */}
+      {marked > 0 && (
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input type="checkbox" checked={moneyOnly} onChange={e => setMoneyOnly(e.target.checked)} />
+            {x.moneyOnly}
+          </label>
+          <p className={HINT}>{moneyOnly ? x.moneyOnlyOn(marked, domains.length) : x.moneyOnlyHint}</p>
+        </div>
       )}
 
       <div className="space-y-1">
@@ -661,7 +679,7 @@ function GroupForm({ data, group, onSave, onClose }: {
       {!missing && (
         <p className="text-sm text-slate-700 dark:text-slate-300">
           {x.summary(x.every(h), shortWhen(nextCheck(first, h, new Date())))}{" "}
-          <strong>{x.upTo(requestsPerCheck(domains.length, geos.length, data.per_request))}</strong>{" "}
+          <strong>{x.upTo(requestsPerCheck(sent, geos.length, data.per_request))}</strong>{" "}
           <span className={HINT}>{x.upToHint(data.per_request)}</span>
         </p>
       )}
@@ -873,8 +891,9 @@ function Domains({ g, result, onForget }: {
                       </td>
                     )}
                     <td className={`${TD} ${HINT}`}>
-                      {d.amp?.source === "failed" ? <a href="#amp" className={LINK}>{x.source.failed}</a>
-                        : d.amp ? x.source[d.amp.source] : x.notLooked}
+                      {g.money_only && !d.money ? x.notChecked
+                        : d.amp?.source === "failed" ? <a href="#amp" className={LINK}>{x.source.failed}</a>
+                          : d.amp ? x.source[d.amp.source] : x.notLooked}
                     </td>
                   </tr>
                 );
@@ -916,6 +935,7 @@ function GroupTile({ projectId, g }: { projectId: number; g: CheckGroup }) {
         <span className={`flex flex-wrap gap-x-3 tabular-nums ${HINT}`}>
           {fact(x.domainCount(g.domains.length))}
           {money > 0 && fact(x.moneyOf(money))}
+          {g.money_only && fact(x.onlyMoneySent)}
         </span>
         <span className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
           {last ? <><Pill tone={outcome(last).tone}>{outcome(last).text}</Pill>{shortWhen(last.started_at)}</>
@@ -1005,7 +1025,8 @@ export function CheckGroupPage({ projectId, groupId }: { projectId: number; grou
             <div className={`flex flex-wrap gap-x-4 gap-y-1 tabular-nums ${HINT}`}>
               {fact(x.domainCount(g.domains.length))}
               {money > 0 && fact(<span className="font-semibold text-red-600 dark:text-red-400">{x.moneyOf(money)}</span>)}
-              {fact(x.upTo(requestsPerCheck(g.domains.length, g.geos.length, data!.per_request)))}
+              {g.money_only && fact(x.onlyMoneySent)}
+              {fact(x.upTo(requestsPerCheck(checkedCount(g.domains, g.money_only), g.geos.length, data!.per_request)))}
               {g.next_run && fact(x.next(shortWhen(g.next_run)))}
             </div>
           </>
@@ -1034,7 +1055,7 @@ export function CheckGroupPage({ projectId, groupId }: { projectId: number; grou
           <GroupResult
             projectId={projectId}
             g={g}
-            upTo={requestsPerCheck(g.domains.length, g.geos.length, data.per_request)}
+            upTo={requestsPerCheck(checkedCount(g.domains, g.money_only), g.geos.length, data.per_request)}
             off={data.made_up ? x.manualDemo : !data.connected ? p.notConnected : busy || g.catching_up}
             onCheck={() => act(async () => groups.setData(await api.checkGroupNow(projectId, g.id)))}
             onRest={() => catchUp("rest")}

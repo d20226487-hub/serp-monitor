@@ -211,11 +211,14 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
   const [autoMsg, setAutoMsg] = useState<string | null>(null);
   // How long an answer is waited for, in minutes, as typed.
   const [wait, setWait] = useState("");
+  // At most how many domains go in one request, as typed.
+  const [per, setPer] = useState("");
 
   function take(next: ProxyCheckerConnection) {
     setData(next);
     setUrl(next.url);
     setWait(String(next.timeout_minutes));
+    setPer(String(next.per_request));
   }
 
   // Saved the moment it is clicked, on its own: the address and token above
@@ -241,12 +244,19 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
       onError(s.waitBad(lo, hi));
       return;
     }
+    const [plo, phi] = data.per_request_range;
+    const perRequest = Number(per);
+    if (!Number.isInteger(perRequest) || perRequest < plo || perRequest > phi) {
+      onError(s.perBad(plo, phi));
+      return;
+    }
     setBusy(true); setMsg(null); onError(null);
     try {
       // The token is sent only when one was typed: an empty box means "keep
       // the one that is saved", never "erase it".
       take(await api.saveProxyChecker({
         url: url.trim(), ...(token.trim() ? { token: token.trim() } : {}), timeout_minutes: minutes,
+        per_request: perRequest,
       }));
       setToken("");
       setMsg(t.common.saved);
@@ -330,6 +340,37 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
               <span className="text-sm text-slate-600 dark:text-slate-400">{s.waitUnit}</span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">{s.waitHint(data.timeout_range[0], data.timeout_range[1])}</p>
+          </div>
+          {/* User, 2026-12-15: "let the user specify how many domains to send
+              in one request". Cloudflare in front of it gives up at 120 s. */}
+          <div className="space-y-1">
+            <label className="block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{s.per}</label>
+            <div className="w-24">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={data.per_request_range[0]}
+                max={data.per_request_range[1]}
+                step={1}
+                value={per}
+                onChange={e => setPer(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {s.perHint(data.per_request_default, data.per_request_range[0], data.per_request_range[1])}{" "}
+              {data.slowest && s.perSlowest(data.slowest.seconds, data.slowest.domains)}
+            </p>
+            {(() => {
+              const n = Number(per);
+              if (!Number.isInteger(n) || n <= data.per_request_default) return null;
+              const about = data.slowest ? Math.round((data.slowest.seconds / Math.max(1, data.slowest.domains)) * n) : null;
+              return (
+                <Callout tone="warn" icon="alert">
+                  {about !== null && about >= 100 ? s.perRisk(n, about) : s.perMore(data.per_request_default)}
+                </Callout>
+              );
+            })()}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" disabled={busy} onClick={save}>{t.common.save}</Button>

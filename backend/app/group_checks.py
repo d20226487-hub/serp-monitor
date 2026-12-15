@@ -6,7 +6,10 @@ check them in, and an interval counted from a first moment the user set. The
 domains need NOT be the project's, and nothing here touches the project's:
 the answers are kept apart (CheckGroupAnswer), never in Blocks or Daily Checks.
 Some domains are marked as money ones — the ones with traffic, where a blocked
-AMP must be replaced; the page shows them in bright red.
+AMP must be replaced; the page shows them in bright red. A group can have only
+those checked, and their AMP domains (`money_only`, user 2026-12-15: "send only
+money domains to Proxy Checker"): the others stay in it, not looked up, not
+sent, in none of its checks.
 
 With each domain goes its AMP domain of the moment, found right before the
 check: the AMP Rotators' latest answer if one names the site; else the site's
@@ -133,9 +136,17 @@ def _look_up(db: Session, names: list[str], second_try: bool = False) -> dict[st
     return {n: {"source": "rotator", "hosts": known[n], "at": at} if n in known else read[n] for n in names}
 
 
+def checked(group: CheckGroup) -> list[dict]:
+    """The domains its checks are made of: the money ones, if only those are
+    to be and there are any; else all."""
+    money = [d for d in group.domains if d.get("money")]
+    return money if group.money_only and money else list(group.domains)
+
+
 def find_amps(db: Session, group: CheckGroup, second_try: bool = False) -> dict[str, dict]:
-    """Every domain's, without what was entered by hand. Saved on the group."""
-    found = _look_up(db, [d["domain"] for d in group.domains], second_try)
+    """Every checked domain's, without what was entered by hand. Saved on the
+    group."""
+    found = _look_up(db, [d["domain"] for d in checked(group)], second_try)
     db.refresh(group)
     group.amps, group.amps_at = found, utcnow()
     db.commit()
@@ -152,7 +163,7 @@ def with_manual(found: dict | None, manual: str | None) -> dict | None:
 
 def amps_of(group: CheckGroup) -> dict[str, dict]:
     raw = group.amps or {}
-    merged = {d["domain"]: with_manual(raw.get(d["domain"]), d.get("amp")) for d in group.domains}
+    merged = {d["domain"]: with_manual(raw.get(d["domain"]), d.get("amp")) for d in checked(group)}
     return {domain: found for domain, found in merged.items() if found}
 
 
@@ -232,8 +243,10 @@ def run(group_id: int, now: datetime | None = None, client: httpx.Client | None 
         if moment:
             group.last_moment = moment
         was_paused = group.paused                # checked by hand all the same
+        sent = checked(group)
         row = CheckGroupRun(group_id=group.id, project_id=project.id, started_at=utcnow(), geos=list(group.geos),
-                            domains=[{"domain": d["domain"], "money": bool(d.get("money"))} for d in group.domains])
+                            domains=[{"domain": d["domain"], "money": bool(d.get("money"))} for d in sent],
+                            money_only=len(sent) < len(group.domains), group_size=len(group.domains))
         db.add(row)
         db.commit()
         run_id = row.id

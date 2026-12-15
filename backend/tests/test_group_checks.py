@@ -233,6 +233,47 @@ class TestTheCheck:
         assert db.query(CheckGroupRun).count() == 2 and db.query(CheckGroupAnswer).count() == 4
 
 
+class TestMoneyOnly:
+    """User, 2026-12-15: "a checkbox which allows the user to send only money
+    domains to Proxy Checker"."""
+
+    DOMAINS = [{"domain": ONE, "money": True, "amp": None}, {"domain": OTHER, "money": False, "amp": "amp-hand.example"},
+               {"domain": TWO, "money": False, "amp": None}]
+
+    def test_only_the_money_ones_and_their_amps_are_looked_up_and_sent(self, db, project, monkeypatch):
+        read = []
+        monkeypatch.setattr(amphtml, "look_all", lambda ds: read.extend(ds) or {
+            d: {"source": "site", "hosts": [f"amp-{d}"]} for d in ds})
+        g, c = group(db, project, domains=self.DOMAINS, money_only=True), Checker(failing={OTHER})
+        gc.run(g.id, FIRST, c.client)
+        assert read == [ONE] and c.asked == [("KZ", [ONE, f"amp-{ONE}"])]
+        row = only_run(db)
+        assert ([d["domain"] for d in row.domains], row.money_only, row.group_size) == ([ONE], True, 3)
+        assert (row.requests, row.blocked, row.unanswered) == (1, 0, 0)
+        assert set(gc.amps_of(db.get(CheckGroup, g.id))) == {ONE}        # the one entered by hand is not used
+        got = gc.result(db, row)
+        assert (got["asked"], got["amp_asked"], got["checked"]) == (1, 1, 1)
+
+    def test_with_none_marked_or_switched_off_all_are(self, db, project):
+        c = Checker()
+        none_marked = [{**d, "money": False} for d in self.DOMAINS]
+        for kw in ({"domains": none_marked, "money_only": True}, {"domains": self.DOMAINS, "money_only": False}):
+            g = group(db, project, **kw)
+            gc.run(g.id, FIRST, c.client)
+            row = db.query(CheckGroupRun).filter_by(group_id=g.id).one()
+            assert (len(row.domains), bool(row.money_only)) == (3, False)
+        assert len(c.asked) == 2 * 2                                      # 3 domains + an AMP, in 3s
+
+    def test_the_form(self, client, db, project):
+        base = f"/projects/{project.id}/check-groups"
+        body = {**TestTheGroups.BODY, "money_only": True}
+        g = client.post(base, json=body).json()["groups"][0]
+        assert g["money_only"] is True and [d["amp"] for d in g["domains"] if not d["money"]] == [None]
+        g = client.put(f"{base}/{g['id']}", json={**body, "domains": [{"domain": ONE}, {"domain": OTHER}]}).json()
+        assert g["groups"][0]["money_only"] is False                    # none is marked any more
+        assert db.get(CheckGroup, g["groups"][0]["id"]).money_only is False
+
+
 class TestTheAmp:
     def test_rotator_then_the_site_then_by_hand(self, db, project, monkeypatch):
         read = []

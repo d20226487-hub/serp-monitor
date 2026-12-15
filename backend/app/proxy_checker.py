@@ -118,7 +118,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Iterator, NamedTuple
+from typing import Iterable, Iterator, NamedTuple
 
 import httpx
 from sqlalchemy import Text, cast, func, null, or_
@@ -185,6 +185,12 @@ CONNECT_SECONDS = 15.0
 #: wait. So a country's domains go out in requests this small, one after
 #: another; each request's duration is kept to show how close they come.
 DOMAINS_PER_REQUEST = 3
+#: The user can set it (Settings → Tools Connection; user, 2026-12-15: "let
+#: the user specify how many domains to send in one request"), within this.
+#: Measured: an answer takes about 2.2 s a domain, the slowest 3-domain one
+#: 114 s, so more than a few risks Cloudflare's 524 on a slow day.
+KEY_PER_REQUEST = "proxy_checker_domains_per_request"
+PER_REQUEST_MIN, PER_REQUEST_MAX = 1, 10
 #: How much of an answer's body is kept. A JSON reply or a firewall's error
 #: page fits many times over; one that does not is cut, and says so.
 RAW_BODY_LIMIT = 20_000
@@ -222,6 +228,27 @@ def timeout_minutes() -> int:
 
 def set_timeout_minutes(minutes: int) -> int:
     return _set_int(KEY_TIMEOUT, minutes, DEFAULT_TIMEOUT_MINUTES, TIMEOUT_MINUTES_MIN, TIMEOUT_MINUTES_MAX)
+
+
+def per_request() -> int:
+    """At most how many domains go in one request."""
+    return _get_int(KEY_PER_REQUEST, DOMAINS_PER_REQUEST, PER_REQUEST_MIN, PER_REQUEST_MAX)
+
+
+def set_per_request(n: int) -> int:
+    return _set_int(KEY_PER_REQUEST, n, DOMAINS_PER_REQUEST, PER_REQUEST_MIN, PER_REQUEST_MAX)
+
+
+def slowest(db: Session, days: int = 30, leave_out: Iterable[int] = ()) -> dict | None:
+    """The longest answered request of the last `days`, for the setting's hint:
+    how close a request has come to Cloudflare's 120 s. `leave_out`: projects
+    whose sends are made up (the demo)."""
+    row = (db.query(ToolDelivery.duration_ms, ToolDelivery.domains)
+           .filter(ToolDelivery.ok.is_(True), ToolDelivery.duration_ms.isnot(None),
+                   or_(ToolDelivery.project_id.is_(None), ToolDelivery.project_id.notin_(list(leave_out))),
+                   ToolDelivery.sent_at >= datetime.utcnow() - timedelta(days=days))
+           .order_by(ToolDelivery.duration_ms.desc()).first())
+    return None if row is None else {"seconds": round(row[0] / 1000), "domains": len(row[1] or [])}
 
 
 def request_timeout(minutes: int) -> httpx.Timeout:
@@ -359,8 +386,10 @@ def add_amp(by_geo: dict[str, list[str]], amp: dict[str, list[str]],
     return out
 
 
-def batches(domains: list[str], size: int = DOMAINS_PER_REQUEST) -> list[list[str]]:
-    """The domains of one country, in requests of at most `size`, in order."""
+def batches(domains: list[str], size: int | None = None) -> list[list[str]]:
+    """The domains of one country, in requests of at most `size` (default: the
+    setting), in order."""
+    size = size or per_request()
     return [list(domains[i:i + size]) for i in range(0, len(domains), size)]
 
 
@@ -840,7 +869,7 @@ def in_progress(project_id: int) -> list[dict]:
 def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trigger: str,
             run_id: int | None = None, client: httpx.Client | None = None,
             exclusive: bool = False, give_up_after: int | None = None) -> list[ToolDelivery]:
-    """Each country's domains in requests of at most DOMAINS_PER_REQUEST, one
+    """Each country's domains in requests of at most `per_request()`, one
     after another, each recorded — and saved — as soon as its answer is in.
     Nothing is sent, and nothing recorded, when the connection is incomplete
     (no address or no token) or nothing was found.

@@ -206,6 +206,9 @@ def _migrate_sqlite_columns() -> None:
         ("check_group_runs", "unanswered", "INTEGER"),
         ("check_group_runs", "retry_at", "DATETIME"),
         ("check_group_runs", "retries", "JSON"),
+        ("check_groups", "money_only", "BOOLEAN"),
+        ("check_group_runs", "money_only", "BOOLEAN"),
+        ("check_group_runs", "group_size", "INTEGER"),
         # In the trash since; NULL = not in it.
         ("projects", "deleted_at", "DATETIME"),
     ]
