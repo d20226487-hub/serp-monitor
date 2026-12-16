@@ -182,6 +182,18 @@ export type AmpCheck = {
   failing: string[];
   proxies: number;
   checked_at: string;
+  /** The send it came with (its trigger), e.g. "amp_today" or "after_run". */
+  via?: string | null;
+};
+/** The scheduled check of today's AMP domains (time: HH:MM, UTC). */
+export type AmpCheckSchedule = {
+  enabled: boolean;
+  time: string | null;
+  next_run: string | null;
+  /** Where it goes, and how many AMP domains it carries today. */
+  geos: string[];
+  domains: number;
+  connected: boolean;
 };
 /** Today's AMP domains at the Proxy Checker in a period: domain → country → answer. */
 export type ProjectAmpChecks = { geos: string[]; checks: Record<string, Record<string, AmpCheck>> };
@@ -1227,6 +1239,9 @@ export const api = {
     req<ProjectAmpChecks>(
       `/projects/${id}/amp-domains/checks?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`,
     ),
+  getAmpCheckSchedule: (id: number) => req<AmpCheckSchedule>(`/projects/${id}/amp-domains/check-schedule`),
+  setAmpCheckSchedule: (id: number, body: { enabled: boolean; time?: string | null }) =>
+    req<AmpCheckSchedule>(`/projects/${id}/amp-domains/check-schedule`, { method: "PUT", body: JSON.stringify(body) }),
   getProjectAmpHistory: (id: number, range: { start: string; end: string }) =>
     req<ProjectAmpHistory>(
       `/projects/${id}/amp-domains/history?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`,

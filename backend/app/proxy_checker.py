@@ -1095,7 +1095,8 @@ def continue_send(send_id: int, client: httpx.Client | None = None) -> None:
     older than RESUME_WITHIN, a newer daily send or «Send now» of the project
     has started since (it carries what this one did: a missed daily send runs
     at start-up), or the connection is not set. A check without a SERP always
-    goes on: what it carries was chosen by hand."""
+    goes on, and so does the check of today's AMP domains: what they carry
+    was chosen beforehand, not found in a SERP."""
     db = SessionLocal()
     try:
         plan = db.get(ProxyCheckerSend, send_id)
@@ -1106,7 +1107,7 @@ def continue_send(send_id: int, client: httpx.Client | None = None) -> None:
         newer = [t for (t,) in db.query(ProxyCheckerSend.trigger).filter(
             ProxyCheckerSend.project_id == plan.project_id, ProxyCheckerSend.id > plan.id)]
         why = ("gone" if project is None else "old" if plan.started_at < _now() - RESUME_WITHIN
-               else "newer" if plan.trigger not in DIRECT_TRIGGERS and any(t in CARRY_ALL_FOUND for t in newer)
+               else "newer" if plan.trigger not in NO_SERP_TRIGGERS and any(t in CARRY_ALL_FOUND for t in newer)
                else "no_connection" if not conn["url"] or not conn["token"] else None)
         if why is None and plan.done >= len(plan.plan):
             _end(db, plan.id, None)
@@ -1191,6 +1192,11 @@ def daily_send(project_id: int) -> None:
 DIRECT_TRIGGERS = ("direct", "direct_manual")
 #: Sends the user pressed a button for: first in the queue.
 MANUAL_TRIGGERS = ("manual", "direct_manual")
+#: The scheduled check of today's AMP domains (amp_today_check).
+AMP_TRIGGER = "amp_today"
+#: Sends that carry no SERP's findings: a newer send of found domains does not
+#: carry what they did, and Blocks says why such a domain is listed.
+NO_SERP_TRIGGERS = DIRECT_TRIGGERS + (AMP_TRIGGER,)
 
 
 def direct_domains(project_domains: list[str], chosen: list[str] | None) -> list[str]:
@@ -1239,5 +1245,35 @@ def direct_check(project_id: int, trigger: str = "direct_manual", domains: list[
             db.refresh(r)
             db.expunge(r)
         return rows
+    finally:
+        db.close()
+
+
+# --------------------------------------------------------------------------
+# The scheduled check of today's AMP domains
+# --------------------------------------------------------------------------
+
+def amp_today_to_send(db: Session, project: Project) -> dict[str, list[str]]:
+    """Every AMP domain the project's rotators named today, in each GEO sends
+    go to. Nothing without both."""
+    hosts = list(dict.fromkeys(h for hs in amp_of(db, project.id).values() for h in hs))
+    if not hosts:
+        return {}
+    return {geo: list(hosts) for geo in send_geos(db, project)}
+
+
+def amp_today_check(project_id: int) -> None:
+    """The scheduler's callable (top-level, so the job store can pickle it):
+    today's AMP domains to the Proxy Checker, recorded like any of the
+    project's sends — the newest answer of a domain is the one shown, so a
+    SERP check that comes after this one takes its place."""
+    db = SessionLocal()
+    try:
+        project = live_project(db, project_id)
+        if project is None or not project.amp_check_enabled:
+            return
+        deliver(db, project, amp_today_to_send(db, project), trigger=AMP_TRIGGER, give_up_after=GIVE_UP_AFTER)
+    except Exception:  # noqa: BLE001
+        log.exception("proxy checker: the check of today's AMP domains of project %s failed", project_id)
     finally:
         db.close()

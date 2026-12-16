@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  api, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAmpChecks, ProjectAmpDomains, ProjectAmpHistory,
+  api, AmpCheckSchedule, AmpConfigSummary, AmpEndpoint, AmpRotatorState, Project, ProjectAmpChecks, ProjectAmpDomains,
+  ProjectAmpHistory,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle, inputClass } from "@/components/ui";
@@ -433,6 +434,80 @@ function AmpHistoryTable({ rows }: { rows: ProjectAmpHistory["rows"] }) {
   );
 }
 
+/**
+ * The scheduled check of today's AMP domains (user, 2026-12-16: "Can we
+ * schedule Today's AMPs checks separately? Add a small subsection to set up a
+ * scheduled check … but the check with SERPs should overwrite this scheduled
+ * check if it happens later"). Every AMP domain of the day, in the GEOs sends
+ * go to; the card shows each one's newest answer, whichever send it came with.
+ */
+function AmpCheckScheduleBox({ projectId, endpoints }: { projectId: number; endpoints: AmpEndpoint[] }) {
+  const { t } = useT();
+  const x = t.tools.ampRotator;
+  const [s, setS] = useState<AmpCheckSchedule | null>(null);
+  const [on, setOn] = useState(false);
+  const [time, setTime] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  function take(next: AmpCheckSchedule) {
+    setS(next);
+    setOn(next.enabled);
+    setTime(utcToLocalTime(next.time) || "12:00");
+  }
+  useEffect(() => {
+    api.getAmpCheckSchedule(projectId).then(take).catch(() => setS(null));
+  }, [projectId]);
+  if (!s) return null;
+
+  const dirty = on !== s.enabled || (on && localToUtcTime(time) !== s.time);
+  // The rotators' latest time, on the user's clock: a check before it would
+  // check the AMP domains of the day before.
+  const rotator = endpoints.map(e => utcToLocalTime(e.time)).filter(Boolean).sort().pop();
+  const early = on && rotator && time < rotator;
+
+  async function save() {
+    setBusy(true); setMsg(null);
+    try {
+      take(await api.setAmpCheckSchedule(projectId, { enabled: on, time: localToUtcTime(time) }));
+      setMsg({ ok: true, text: x.schedSaved });
+    } catch (e: any) {
+      setMsg({ ok: false, text: e?.message ?? String(e) });
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className={`${BOX} !space-y-2`}>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="inline-flex items-center gap-2 font-medium text-slate-800 dark:text-slate-200">
+          <input type="checkbox" checked={on} onChange={e => { setOn(e.target.checked); setMsg(null); }} />
+          {x.schedTitle}
+        </label>
+        {on && (
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+            {x.schedEvery}
+            <input
+              type="time"
+              value={time}
+              onChange={e => { setTime(e.target.value || "12:00"); setMsg(null); }}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </label>
+        )}
+        <Button variant="primary" size="sm" disabled={busy || !dirty} onClick={save}>{t.common.save}</Button>
+        {msg && <span className={msg.ok ? HINT : "text-xs text-red-700 dark:text-red-400"}>{msg.text}</span>}
+      </div>
+      <p className={HINT}>
+        {x.schedHint(s.domains, s.geos.join(", "))}
+        {s.enabled && s.next_run && <> {x.schedNext(shortTime(s.next_run))}</>}
+      </p>
+      {on && !s.connected && <p className="text-xs text-amber-700 dark:text-amber-400">{x.schedNotConnected}</p>}
+      {on && s.geos.length === 0 && <p className="text-xs text-amber-700 dark:text-amber-400">{x.schedNoGeos}</p>}
+      {early && <p className="text-xs text-amber-700 dark:text-amber-400">{x.schedBeforeRotator(rotator)}</p>}
+    </div>
+  );
+}
+
 export function ProjectAmpCard({ projectId }: { projectId: number }) {
   const { t } = useT();
   const x = t.tools.ampRotator;
@@ -567,6 +642,7 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
             <span className="font-normal text-slate-500 dark:text-slate-400">{x.checksHint}</span>
           </p>
         )}
+        {today && <AmpCheckScheduleBox projectId={projectId} endpoints={data.endpoints} />}
         {!today ? (
           range && history && <AmpHistoryTable rows={history.rows} />
         ) : data.rows.length === 0 ? (
@@ -609,6 +685,7 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
                                   </Pill>
                                   <span className={HINT}>
                                     {check.failing.length > 0 && <>{check.failing.join(", ")} · </>}{clock(check.checked_at)}
+                                    {check.via && <> · {t.tools.proxyChecker.trigger[check.via] ?? check.via}</>}
                                   </span>
                                 </>
                               )}

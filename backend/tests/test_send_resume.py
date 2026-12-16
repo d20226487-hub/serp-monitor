@@ -131,13 +131,14 @@ def test_a_newer_send_of_everything_found_has_it_already(Session, sent, monkeypa
         assert db.get(ProxyCheckerSend, send_id).stopped == (None if goes_on else "newer")
 
 
-def test_a_check_without_a_serp_always_goes_on(Session, sent, monkeypatch):
-    send_id = cut_short(Session, monkeypatch, trigger="direct_manual")
+@pytest.mark.parametrize("trigger, urgent", [("direct_manual", True), (pc.AMP_TRIGGER, False)])
+def test_a_check_without_a_serp_always_goes_on(Session, sent, monkeypatch, trigger, urgent):
+    send_id = cut_short(Session, monkeypatch, trigger=trigger)
     with Session() as db:
         db.add(ProxyCheckerSend(project_id=db.get(ProxyCheckerSend, send_id).project_id, trigger="daily", plan=[]))
         db.commit()
     pc.continue_send(send_id)
-    assert sent == [("KZ", True), ("UZ", True)]
+    assert sent == [("KZ", urgent), ("UZ", urgent)]
 
 
 def test_not_when_old_gone_or_not_connected(Session, sent, monkeypatch):

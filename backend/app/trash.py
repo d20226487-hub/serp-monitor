@@ -113,6 +113,7 @@ def restore(db: Session, project: Project) -> None:
     for endpoint in db.query(AmpEndpoint).filter(AmpEndpoint.project_id == project.id).all():
         scheduler.upsert_amp_rotator_schedule(endpoint.id, endpoint_time(endpoint))
     scheduler.upsert_proxy_checker_schedule(project)
+    scheduler.upsert_amp_check_schedule(project)
     group_checks.restore_project(db, project.id)
 
 

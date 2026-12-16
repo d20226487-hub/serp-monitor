@@ -87,6 +87,15 @@ class Project(Base):
     # {"KZ": "2026-12-13T04:00:00"}, each with the moment it was chosen — AMP
     # domains named before that are not followed there. NULL / {}: none.
     amp_stats_geos: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # The scheduled check of today's AMP domains (user, 2026-12-16: "Can we
+    # schedule Today's AMPs checks separately?"): every AMP domain the
+    # rotators named today goes to the Proxy Checker once a day at
+    # amp_check_time (HH:MM, UTC), in the GEOs sends go to. See
+    # proxy_checker.amp_today_check. The newest answer is the one shown, so a
+    # SERP check after it takes its place ("the check with SERPs should
+    # overwrite this scheduled check if it happens later").
+    amp_check_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    amp_check_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
     #: When it was put in the trash (naive UTC); NULL: it is not there. See
     #: trash.py, and live_projects.py for what "in the trash" hides.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

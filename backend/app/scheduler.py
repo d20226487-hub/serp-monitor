@@ -18,7 +18,7 @@ from .db import SessionLocal
 from .error_log import prune_tick as error_prune_tick
 from .live_projects import job_in_trash, trashed_ids
 from .models import AmpEndpoint, Job, JobRun, Project
-from .proxy_checker import daily_send, drop_old_exchanges_tick, valid_time
+from .proxy_checker import amp_today_check, daily_send, drop_old_exchanges_tick, valid_time
 from .amp_rotator import daily_refresh as amp_daily_refresh
 from .amp_rotator import endpoint_time as amp_endpoint_time
 from .tasks import create_run, run_job_sync
@@ -154,13 +154,54 @@ def proxy_checker_next_run(project_id: int) -> str | None:
     return ap.next_run_time.isoformat() if ap and ap.next_run_time else None
 
 
+# --- The scheduled check of today's AMP domains, per project -----------------
+
+_AMP_CHECK_PREFIX = "amp-check-"
+
+
+def _amp_check_ap_id(project_id: int) -> str:
+    return f"{_AMP_CHECK_PREFIX}{project_id}"
+
+
+def upsert_amp_check_schedule(project: Project) -> None:
+    """One tick a day at the project's time (UTC) while it is on; none
+    otherwise, nor for a project in the trash."""
+    ap_id = _amp_check_ap_id(project.id)
+    if project.deleted_at is not None or not project.amp_check_enabled or not valid_time(project.amp_check_time):
+        try:
+            get_scheduler().remove_job(ap_id)
+        except Exception:
+            pass
+        return
+    hour, minute = (int(x) for x in project.amp_check_time.split(":"))
+    get_scheduler().add_job(
+        amp_today_check,
+        trigger=CronTrigger(hour=hour, minute=minute, timezone="UTC"),
+        id=ap_id,
+        name=f"amp-check-{project.id}-{project.name}",
+        args=[project.id],
+        replace_existing=True,
+        # A check missed while the host slept still happens when it wakes, once.
+        misfire_grace_time=None,
+        coalesce=True,
+        max_instances=1,
+    )
+
+
+def amp_check_next_run(project_id: int) -> str | None:
+    ap = get_scheduler().get_job(_amp_check_ap_id(project_id))
+    return ap.next_run_time.isoformat() if ap and ap.next_run_time else None
+
+
 def remove_project_schedules(project_id: int) -> None:
-    """The tick of a project in the trash, or deleted: its daily send. (Its
-    scheduled checks' are group_checks.unschedule_project's.)"""
-    try:
-        get_scheduler().remove_job(_tool_ap_id(project_id))
-    except Exception:
-        pass
+    """The ticks of a project in the trash, or deleted: its daily send and
+    its check of today's AMP domains. (Its scheduled checks' are
+    group_checks.unschedule_project's.)"""
+    for ap_id in (_tool_ap_id(project_id), _amp_check_ap_id(project_id)):
+        try:
+            get_scheduler().remove_job(ap_id)
+        except Exception:
+            pass
 
 
 def prune_project_schedules(db: Session) -> int:
@@ -169,9 +210,9 @@ def prune_project_schedules(db: Session) -> int:
     restart). Call AFTER the scheduler has started, like
     prune_amp_rotator_schedules."""
     ids = [p for (p,) in db.query(Project.id).filter(Project.deleted_at.is_(None)).all()]
-    keep = {_tool_ap_id(p) for p in ids}
+    keep = {_tool_ap_id(p) for p in ids} | {_amp_check_ap_id(p) for p in ids}
     gone = [j.id for j in get_scheduler().get_jobs()
-            if j.id.startswith("proxy-checker-") and j.id not in keep]
+            if j.id.startswith(("proxy-checker-", _AMP_CHECK_PREFIX)) and j.id not in keep]
     for ap_id in gone:
         try:
             get_scheduler().remove_job(ap_id)
@@ -217,6 +258,7 @@ def amp_rotator_next_run(endpoint_id: int) -> str | None:
 def reload_tool_schedules(db: Session) -> None:
     for project in db.query(Project).all():
         upsert_proxy_checker_schedule(project)
+        upsert_amp_check_schedule(project)
     for endpoint in db.query(AmpEndpoint).filter(AmpEndpoint.project_id.notin_(trashed_ids(db))).all():
         upsert_amp_rotator_schedule(endpoint.id, amp_endpoint_time(endpoint))
 

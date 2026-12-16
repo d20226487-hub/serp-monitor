@@ -15,8 +15,11 @@ from ..db import get_db
 from ..live_projects import live_project, project_or_404, trashed_ids
 from .. import blocks
 from .. import proxy_checker as pc
-from ..models import AmpDomain, AmpEndpoint, DomainProxyCheckLog, Project
-from ..scheduler import amp_rotator_next_run, remove_amp_rotator_schedule, upsert_amp_rotator_schedule
+from ..models import AmpDomain, AmpEndpoint, DomainProxyCheckLog, Project, ToolDelivery
+from ..scheduler import (
+    amp_check_next_run, amp_rotator_next_run, remove_amp_rotator_schedule, upsert_amp_check_schedule,
+    upsert_amp_rotator_schedule,
+)
 from .project_positions import _parse_stamp
 
 router = APIRouter(tags=["tools"])
@@ -251,19 +254,63 @@ def project_amp_checks(
     project = project_or_404(db, project_id)
     since, until = _parse_stamp(start, "start"), _parse_stamp(end, "end")
     hosts = sorted({h for hs in pc.amp_of(db, project.id).values() for h in hs})
-    newest: dict[tuple[str, str], tuple[dict | None, object]] = {}
+    newest: dict[tuple[str, str], tuple[dict | None, object, str | None]] = {}
     for i in range(0, len(hosts), 400):
-        q = db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, DomainProxyCheckLog.statuses,
-                     DomainProxyCheckLog.checked_at).filter(
-            DomainProxyCheckLog.project_id == project.id, DomainProxyCheckLog.domain.in_(hosts[i:i + 400]))
+        # With the send each answer came with: the card says whether the
+        # newest one is the scheduled check's or a SERP check's.
+        q = (db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, DomainProxyCheckLog.statuses,
+                      DomainProxyCheckLog.checked_at, ToolDelivery.trigger)
+             .outerjoin(ToolDelivery, ToolDelivery.id == DomainProxyCheckLog.delivery_id)
+             .filter(DomainProxyCheckLog.project_id == project.id, DomainProxyCheckLog.domain.in_(hosts[i:i + 400])))
         if since is not None:
             q = q.filter(DomainProxyCheckLog.checked_at >= since)
         if until is not None:
             q = q.filter(DomainProxyCheckLog.checked_at < until)
-        for geo, domain, statuses, at in q.order_by(DomainProxyCheckLog.checked_at.desc(),
-                                                    DomainProxyCheckLog.id.desc()):
-            newest.setdefault((geo, domain), (statuses, at))
+        for geo, domain, statuses, at, via in q.order_by(DomainProxyCheckLog.checked_at.desc(),
+                                                         DomainProxyCheckLog.id.desc()):
+            newest.setdefault((geo, domain), (statuses, at, via))
     return blocks.amp_checks(newest, pc.send_geos(db, project))
+
+
+class AmpCheckIn(BaseModel):
+    enabled: bool
+    #: HH:MM, UTC. Needed to turn it on; kept when it is turned off.
+    time: str | None = None
+
+
+def _amp_check_state(db: Session, project: Project) -> dict:
+    hosts = {h for hs in pc.amp_of(db, project.id).values() for h in hs}
+    return {
+        "enabled": bool(project.amp_check_enabled),
+        "time": project.amp_check_time,
+        "next_run": amp_check_next_run(project.id) if project.amp_check_enabled else None,
+        # Where it goes, and how much: the GEOs sends go to, today's AMP domains.
+        "geos": pc.send_geos(db, project),
+        "domains": len(hosts),
+        "connected": pc.connection_status()["connected"],
+    }
+
+
+@router.get("/projects/{project_id}/amp-domains/check-schedule")
+def get_amp_check_schedule(project_id: int, db: Session = Depends(get_db)):
+    """The scheduled check of today's AMP domains (see pc.amp_today_check)."""
+    return _amp_check_state(db, project_or_404(db, project_id))
+
+
+@router.put("/projects/{project_id}/amp-domains/check-schedule")
+def update_amp_check_schedule(project_id: int, payload: AmpCheckIn, db: Session = Depends(get_db)):
+    project = project_or_404(db, project_id)
+    if payload.time is not None and not pc.valid_time(payload.time):
+        raise HTTPException(400, "The time must be HH:MM")
+    if payload.enabled and not (payload.time or project.amp_check_time):
+        raise HTTPException(400, "A scheduled check needs a time as HH:MM")
+    project.amp_check_enabled = payload.enabled
+    if payload.time is not None:
+        project.amp_check_time = payload.time
+    db.commit()
+    db.refresh(project)
+    upsert_amp_check_schedule(project)
+    return _amp_check_state(db, project)
 
 
 @router.post("/projects/{project_id}/amp-domains/refresh")

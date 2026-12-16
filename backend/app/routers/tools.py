@@ -394,7 +394,7 @@ def _period(db: Session, project: Project, start: str | None,
     direct_ids: set[int] = set()
     for i in range(0, len(sent_ids), 400):
         direct_ids |= {d for (d,) in db.query(ToolDelivery.id).filter(
-            ToolDelivery.id.in_(sent_ids[i:i + 400]), ToolDelivery.trigger.in_(pc.DIRECT_TRIGGERS)).all()}
+            ToolDelivery.id.in_(sent_ids[i:i + 400]), ToolDelivery.trigger.in_(pc.NO_SERP_TRIGGERS)).all()}
     checks = [
         {"geo": c.geo, "domain": c.domain, "main_domain": c.main_domain, "statuses": c.statuses,
          "checked_at": c.checked_at, "direct": c.delivery_id in direct_ids}

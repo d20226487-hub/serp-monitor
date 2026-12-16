@@ -126,6 +126,9 @@ def _migrate_sqlite_columns() -> None:
         ("saved_locations", "google_id", "INTEGER"),
         ("projects", "proxy_checker_mode", "VARCHAR(16) NOT NULL DEFAULT 'off'"),
         ("projects", "proxy_checker_time", "VARCHAR(5)"),
+        # The scheduled check of today's AMP domains.
+        ("projects", "amp_check_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("projects", "amp_check_time", "VARCHAR(5)"),
         ("projects", "geos", "JSON"),
         ("projects", "proxy_checker_geos", "JSON"),
         # "Check now", and the timer it had (read by nothing now).

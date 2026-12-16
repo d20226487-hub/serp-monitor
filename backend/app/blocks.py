@@ -320,22 +320,25 @@ def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
     }
 
 
-def amp_checks(newest: dict[tuple[str, str], tuple[dict | None, datetime]],
+def amp_checks(newest: dict[tuple[str, str], tuple],
                send_geos: list[str]) -> dict:
     """How each AMP domain did in each country, by its newest answer (user,
     2026-12-15: "show which AMP domains is blocked inside the Today's AMP
     section"): {"geos": [...], "checks": {domain: {geo: {"kind", "failing",
     "proxies", "checked_at"}}}}. `kind` as kind_of — the Blocks tab's and the
-    Overview's word for it; `failing` = the proxies that did not say PASS.
+    Overview's word for it; `failing` = the proxies that did not say PASS;
+    `via` = the send it came with (its trigger), when the value has a third
+    element: (statuses, checked_at[, trigger]).
     The countries are the ones sends go to, then any other an answer came
     from; a domain with no answer in one of them was not checked there."""
     checks: dict[str, dict[str, dict]] = {}
-    for (geo, domain), (statuses, at) in newest.items():
+    for (geo, domain), (statuses, at, *via) in newest.items():
         checks.setdefault(domain, {})[geo] = {
             "kind": kind_of(statuses),
             "failing": sorted(name for name, s in (statuses or {}).items() if not passed(s)),
             "proxies": len(statuses or {}),
             "checked_at": at,
+            "via": via[0] if via else None,
         }
     geos = list(dict.fromkeys([*send_geos, *sorted({geo for geo, _ in newest})]))
     return {"geos": geos, "checks": checks}
