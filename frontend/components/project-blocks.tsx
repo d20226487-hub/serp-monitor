@@ -487,9 +487,9 @@ function FailingTable({ rows, amp, engine, why }: { rows: BlockRow[]; amp: boole
               <td className={TD}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="break-all font-mono text-xs">{r.domain}</span>
-                  {/* Under an engine's heading its own user agent goes
-                      without saying; elsewhere, it is said. */}
-                  {(!engine || r.ua !== engine) && <UaTag ua={r.ua} />}
+                  {/* On every row, under an engine's heading too (user,
+                      2026-12-17: "Tag everywhere UA"). */}
+                  <UaTag ua={r.ua} />
                 </div>
                 <AmpLine r={r} />
               </td>
