@@ -126,7 +126,7 @@ from sqlalchemy.orm import Session
 
 from ._redact import redact
 from .amp_rotator import amp_hosts
-from .blocks import AMP_ENGINE
+from .blocks import AMP_ENGINE, UA_ENGINES
 from .compact import cleared, compact_if_worth_it
 from .live_projects import live_project
 from .app_settings import _get, _get_int, _set, _set_int
@@ -191,6 +191,19 @@ DOMAINS_PER_REQUEST = 3
 #: 114 s, so more than a few risks Cloudflare's 524 on a slow day.
 KEY_PER_REQUEST = "proxy_checker_domains_per_request"
 PER_REQUEST_MIN, PER_REQUEST_MAX = 1, 10
+#: The user agent the Proxy Checker opens the domains with, per search engine
+#: (user, 2026-12-17, once its API took one: "let us specify user agents per
+#: search engines … The Google by default will use what we have now, but
+#: Yandex will have this value by default: YandexBot"). A domain a Yandex SERP
+#: showed is checked as Yandex's visitors reach it, one Google showed as
+#: Google's; one both showed is sent once with each (user: "send the same
+#: domain separately for Yandex and Google"), and each answer is kept apart
+#: (DomainProxyCheckLog.engine). Empty = no "user_agent" in the request: the
+#: Proxy Checker's own, which is what every check used before.
+DEFAULT_ENGINE = "google"
+KEY_UA = {"google": "proxy_checker_ua_google", "yandex": "proxy_checker_ua_yandex"}
+DEFAULT_UA = {"google": "", "yandex": "YandexBot"}
+UA_MAX = 500
 #: How much of an answer's body is kept. A JSON reply or a firewall's error
 #: page fits many times over; one that does not is cut, and says so.
 RAW_BODY_LIMIT = 20_000
@@ -228,6 +241,37 @@ def timeout_minutes() -> int:
 
 def set_timeout_minutes(minutes: int) -> int:
     return _set_int(KEY_TIMEOUT, minutes, DEFAULT_TIMEOUT_MINUTES, TIMEOUT_MINUTES_MIN, TIMEOUT_MINUTES_MAX)
+
+
+def ua_engine(engine: str | None) -> str:
+    """Whose user agent a check of an engine's SERP uses: its own, or —
+    an engine with none of its own, or none given — Google's."""
+    return engine if engine in UA_ENGINES else DEFAULT_ENGINE
+
+
+def user_agents() -> dict[str, str]:
+    """Engine → its user agent; "" = the Proxy Checker's own. Never set =
+    the default (DEFAULT_UA); set empty stays empty."""
+    db = SessionLocal()
+    try:
+        out = {}
+        for engine in UA_ENGINES:
+            raw = _get(db, KEY_UA[engine])
+            out[engine] = DEFAULT_UA[engine] if raw is None else raw
+        return out
+    finally:
+        db.close()
+
+
+def set_user_agents(values: dict[str, str | None]) -> None:
+    """Only the engines given change; None = back to the default."""
+    db = SessionLocal()
+    try:
+        for engine, value in values.items():
+            if engine in UA_ENGINES:
+                _set(db, KEY_UA[engine], None if value is None else " ".join(value.split())[:UA_MAX])
+    finally:
+        db.close()
 
 
 def per_request() -> int:
@@ -393,14 +437,20 @@ def batches(domains: list[str], size: int | None = None) -> list[list[str]]:
     return [list(domains[i:i + size]) for i in range(0, len(domains), size)]
 
 
-def build_payload(geo: str, domains: list[str]) -> dict:
-    return {"DailyCheck": {"geo": geo, "domains": list(domains)}}
+def build_payload(geo: str, domains: list[str], user_agent: str | None = None) -> dict:
+    """`user_agent`: what the Proxy Checker opens the domains with (its API,
+    2026-12-17); none = its own, and the field is left out."""
+    check: dict = {"geo": geo}
+    if user_agent:
+        check["user_agent"] = user_agent
+    check["domains"] = list(domains)
+    return {"DailyCheck": check}
 
 
-def request_body(geo: str, domains: list[str]) -> str:
+def request_body(geo: str, domains: list[str], user_agent: str | None = None) -> str:
     """The body exactly as it goes on the wire. One string for the request and
     for the curl shown afterwards, so the two cannot differ."""
-    return json.dumps(build_payload(geo, domains), ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(build_payload(geo, domains, user_agent), ensure_ascii=False, separators=(",", ":"))
 
 
 def request_headers(token: str) -> list[tuple[str, str]]:
@@ -495,6 +545,9 @@ class Found(NamedTuple):
     #: The same from Google's SERPs only: the domains whose AMP domain of the
     #: day rides along (add_amp's `carriers`). Yandex has no AMP.
     in_google: dict[str, list[str]]
+    #: The same per user agent (ua_engine): what each engine's SERPs showed —
+    #: an engine without a user agent of its own counted with Google's.
+    by_engine: dict[str, dict[str, list[str]]] = {}
 
 
 def found_by_geo(db: Session, project: Project, *, run_id: int | None = None,
@@ -515,7 +568,7 @@ def found(db: Session, project: Project, *, run_id: int | None = None,
     old to the Proxy Checker, which is asked whether those domains open NOW."""
     domains = [d for d in (project.domains or []) if d]
     if not domains:
-        return Found({}, {})
+        return Found({}, {}, {})
     amp = amp_hosts(db, project)
     hosts = list(ours_index(domains, amp))
     rows: list[tuple] = []
@@ -533,7 +586,12 @@ def found(db: Session, project: Project, *, run_id: int | None = None,
         if since is not None:
             q = q.filter(or_(JobRun.started_at >= since, JobRun.uploaded_at >= since))
         rows += [tuple(r) for r in q.distinct().all()]
-    return Found(group_found(rows, domains, amp), group_found(rows, domains, amp, engine=AMP_ENGINE))
+    per_engine = {}
+    for engine in UA_ENGINES:
+        mine = [r for r in rows if ua_engine(r[4]) == engine]
+        if mine:
+            per_engine[engine] = group_found(mine, domains, amp)
+    return Found(group_found(rows, domains, amp), group_found(rows, domains, amp, engine=AMP_ENGINE), per_engine)
 
 
 def amp_of(db: Session, project_id: int) -> dict[str, list[str]]:
@@ -567,6 +625,23 @@ def to_send(db: Session, project: Project, *, run_id: int | None = None,
     f = found(db, project, run_id=run_id, since=since)
     allowed = send_geos(db, project) if geos is None else geos
     return add_amp(keep_geos(f.by_geo, allowed), amp_of(db, project.id), carriers=f.in_google)
+
+
+def to_send_engines(db: Session, project: Project, *, run_id: int | None = None,
+                    since: datetime | None = None, geos: list[str] | None = None) -> dict[str, dict[str, list[str]]]:
+    """to_send, per user agent: each engine's finds, to go with its user
+    agent — a domain both showed goes with each. The AMP domain of the day
+    rides only with what Google showed (Yandex has no AMP)."""
+    f = found(db, project, run_id=run_id, since=since)
+    allowed = send_geos(db, project) if geos is None else geos
+    out = {}
+    for engine, by_geo in f.by_engine.items():
+        kept = keep_geos(by_geo, allowed)
+        if engine == AMP_ENGINE:
+            kept = add_amp(kept, amp_of(db, project.id), carriers=f.in_google)
+        if kept:
+            out[engine] = kept
+    return out
 
 
 def forget_amp_stats(db: Session, project_id: int) -> None:
@@ -663,7 +738,8 @@ def reread_answers(db: Session, since: datetime | None = None) -> int:
         project = db.get(Project, d.project_id) if d.project_id else None
         parents = amp_parents(db, project) if project else {}
         n = record_statuses(db, d.geo, list(d.domains or []), data, d.id, project_id=d.project_id,
-                            amp_parents={x: parents[x] for x in d.domains or [] if x in parents})
+                            amp_parents={x: parents[x] for x in d.domains or [] if x in parents},
+                            engine=ua_engine(d.engine))
         if n:
             at = d.sent_at + timedelta(milliseconds=d.duration_ms or 0)
             db.query(DomainProxyCheckLog).filter(DomainProxyCheckLog.delivery_id == d.id).update(
@@ -769,20 +845,22 @@ def read_answer(data: object, sent: list[str]) -> dict[str, dict[str, str]]:
 
 
 def record_statuses(db: Session, geo: str, sent: list[str], data: object, delivery_id: int | None, *,
-                    project_id: int | None = None, amp_parents: dict[str, str] | None = None) -> int:
+                    project_id: int | None = None, amp_parents: dict[str, str] | None = None,
+                    engine: str = DEFAULT_ENGINE) -> int:
     """Keep what an answer said about the domains it was asked about: a line
     per domain in the log, so that "what did not pass on the 10th" still has
     an answer on the 13th.
 
     `amp_parents` maps each AMP domain in this request to the project domain
     it was the AMP domain of — recorded with the line, because tomorrow that
-    AMP domain belongs to nothing. Not committed here."""
+    AMP domain belongs to nothing. `engine`: whose user agent it was checked
+    with. Not committed here."""
     answered = read_answer(data, sent)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     for domain, statuses in answered.items():
         db.add(DomainProxyCheckLog(
             project_id=project_id, geo=geo, domain=domain, main_domain=(amp_parents or {}).get(domain),
-            statuses=statuses, checked_at=now, delivery_id=delivery_id))
+            statuses=statuses, checked_at=now, delivery_id=delivery_id, engine=engine))
     return len(answered)
 
 
@@ -876,21 +954,28 @@ def queue_state() -> dict:
 
 def send_one(url: str, token: str, geo: str, domains: list[str],
              client: httpx.Client | None = None, *, wait_minutes: int = DEFAULT_TIMEOUT_MINUTES,
-             who: dict | None = None, urgent: bool = False) -> Sent:
+             who: dict | None = None, urgent: bool = False, user_agent: str | None = None) -> Sent:
     """One request, and everything about it worth keeping. Never raises: a
     failed request is an outcome to record, not a reason to fail the run that
     triggered it. The token is in the request that goes out and nowhere in
     what comes back from here — not even if the server echoes it.
     `wait_minutes`: how long the answer is waited for (the caller reads the
     setting: nothing here touches the database). It waits for its turn in
-    the queue first (`turn`); its time is counted from then."""
+    the queue first (`turn`); its time is counted from then. `user_agent`:
+    see build_payload (the caller reads the setting: agent_for)."""
     with turn(who, urgent=urgent):
-        return _send_one(url, token, geo, domains, client, wait_minutes)
+        return _send_one(url, token, geo, domains, client, wait_minutes, user_agent)
+
+
+def agent_for(engine: str | None) -> str | None:
+    """The user agent to send for a check of `engine`; None = the Proxy
+    Checker's own."""
+    return user_agents()[ua_engine(engine)] or None
 
 
 def _send_one(url: str, token: str, geo: str, domains: list[str], client: httpx.Client | None,
-              wait_minutes: int) -> Sent:
-    body = request_body(geo, domains)
+              wait_minutes: int, user_agent: str | None = None) -> Sent:
+    body = request_body(geo, domains, user_agent)
     headers = request_headers(token)
     # Kept with the mark where the token goes, by construction rather than by
     # searching the header values for it.
@@ -970,10 +1055,17 @@ def in_progress(project_id: int) -> list[dict]:
 
 
 def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trigger: str,
-            run_id: int | None = None, client: httpx.Client | None = None,
-            exclusive: bool = False, give_up_after: int | None = None) -> list[ToolDelivery]:
-    """Each country's domains in requests of at most `per_request()`, one
-    after another, each recorded — and saved — as soon as its answer is in.
+            engine: str = DEFAULT_ENGINE, **kw) -> list[ToolDelivery]:
+    """deliver_engines with one engine's user agent for everything."""
+    return deliver_engines(db, project, {engine: by_geo}, trigger=trigger, **kw)
+
+
+def deliver_engines(db: Session, project: Project, by_engine: dict[str, dict[str, list[str]]], *, trigger: str,
+                    run_id: int | None = None, client: httpx.Client | None = None,
+                    exclusive: bool = False, give_up_after: int | None = None) -> list[ToolDelivery]:
+    """Each engine's countries' domains in requests of at most
+    `per_request()`, with that engine's user agent, one after another, each
+    recorded — and saved — as soon as its answer is in.
     Nothing is sent, and nothing recorded, when the connection is incomplete
     (no address or no token) or nothing was found.
     `exclusive`: refuse (Busy) while another send of the project is running —
@@ -981,10 +1073,12 @@ def deliver(db: Session, project: Project, by_geo: dict[str, list[str]], *, trig
     `give_up_after`: that many requests in a row refused or not answered, and
     the rest is not sent."""
     conn = connection()
-    if not conn["url"] or not conn["token"] or not by_geo:
+    requests = [[geo, part, ua_engine(engine)] for engine, by_geo in by_engine.items()
+                for geo, domains in by_geo.items() for part in batches(domains)]
+    if not conn["url"] or not conn["token"] or not requests:
         return []
-    requests = [[geo, part] for geo, domains in by_geo.items() for part in batches(domains)]
-    with _sending(project.id, trigger, list(by_geo), requests=len(requests), exclusive=exclusive) as progress:
+    geos = list(dict.fromkeys(geo for geo, _, _ in requests))
+    with _sending(project.id, trigger, geos, requests=len(requests), exclusive=exclusive) as progress:
         # Planned and saved before the first request goes, so that a restart
         # can send the rest of it (see continue_send).
         plan = ProxyCheckerSend(project_id=project.id, trigger=trigger, run_id=run_id, plan=requests,
@@ -1007,15 +1101,19 @@ def _carry_out(db: Session, project: Project, plan: ProxyCheckerSend, conn: dict
     # mappings that put them in the list a moment ago.
     parents = amp_parents(db, project)
     wait = timeout_minutes()
+    # Read once: the user agents the whole send goes out with.
+    agents = user_agents()
     out = []
     plan_id = plan.id
     try:
-        for geo, domains in plan.plan[plan.done:]:
+        for geo, domains, *rest in plan.plan[plan.done:]:
+            # A plan saved before the user agents has no engine: Google's.
+            engine = ua_engine(rest[0] if rest else None)
             sent = send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait,
                             who={"kind": "project", "project_id": project.id, "trigger": trigger,
                                  "send": progress["number"]},
-                            urgent=trigger in MANUAL_TRIGGERS)
-            row = ToolDelivery(tool=TOOL, project_id=project.id, run_id=run_id, trigger=trigger, geo=geo,
+                            urgent=trigger in MANUAL_TRIGGERS, user_agent=agents[engine] or None)
+            row = ToolDelivery(tool=TOOL, project_id=project.id, run_id=run_id, trigger=trigger, geo=geo, engine=engine,
                                domains=domains, ok=sent.ok, status_code=sent.status_code, response=sent.excerpt,
                                request=sent.request, response_raw=sent.raw,
                                duration_ms=None if sent.seconds is None else round(sent.seconds * 1000))
@@ -1024,7 +1122,7 @@ def _carry_out(db: Session, project: Project, plan: ProxyCheckerSend, conn: dict
             if sent.ok and sent.data is not None:
                 db.flush()               # the row's id, for the statuses to point back at
                 record_statuses(db, geo, domains, sent.data, row.id, project_id=project.id,
-                                amp_parents={d: parents[d] for d in domains if d in parents})
+                                amp_parents={d: parents[d] for d in domains if d in parents}, engine=engine)
             if not sent.ok:
                 log.warning("proxy checker refused %s for project %s: %s %s",
                             geo, project.id, sent.status_code, sent.excerpt[:120],
@@ -1120,7 +1218,7 @@ def continue_send(send_id: int, client: httpx.Client | None = None) -> None:
         db.commit()
         log.info("proxy checker: send %s (project %s) goes on after a restart: %d of %d requests left",
                  plan.id, plan.project_id, len(plan.plan) - plan.done, len(plan.plan))
-        geos = list(dict.fromkeys(g for g, _ in plan.plan))
+        geos = list(dict.fromkeys(p[0] for p in plan.plan))
         with _sending(project.id, plan.trigger, geos, requests=len(plan.plan), exclusive=False) as progress:
             progress.update(done=plan.done, started_at=plan.started_at, resumed=True)
             _carry_out(db, project, plan, conn, progress, client)
@@ -1150,7 +1248,7 @@ def after_run(run_id: int) -> None:
         project = live_project(db, job.project_id) if job else None
         if project is None or effective_mode(project.proxy_checker_mode, auto_after_run()) != "after_run":
             return
-        deliver(db, project, to_send(db, project, run_id=run_id), trigger="after_run", run_id=run_id)
+        deliver_engines(db, project, to_send_engines(db, project, run_id=run_id), trigger="after_run", run_id=run_id)
     except Exception:  # noqa: BLE001
         log.exception("proxy checker: sending after run %s failed", run_id)
     finally:
@@ -1165,8 +1263,8 @@ def send_recent(project_id: int, trigger: str, *, exclusive: bool = False) -> li
         project = live_project(db, project_id)
         if project is None:
             return []
-        rows = deliver(db, project, to_send(db, project, since=recent_window()), trigger=trigger,
-                       exclusive=exclusive)
+        rows = deliver_engines(db, project, to_send_engines(db, project, since=recent_window()), trigger=trigger,
+                               exclusive=exclusive)
         for r in rows:
             db.refresh(r)
             db.expunge(r)
@@ -1231,15 +1329,18 @@ def direct_to_send(db: Session, project: Project, domains: list[str] | None = ..
 
 
 def direct_check(project_id: int, trigger: str = "direct_manual", domains: list[str] | None = ...,
-                 geos: list[str] | None = ..., *, exclusive: bool = False) -> list[ToolDelivery]:
+                 geos: list[str] | None = ..., *, exclusive: bool = False,
+                 engine: str | None = None) -> list[ToolDelivery]:
     """"Check now": the domains and GEOs given, or the ones checked the last
-    time. `exclusive`: see deliver."""
+    time. `exclusive`: see deliver. `engine`: whose user agent (default:
+    the one checked with the last time, else Google's)."""
     db = SessionLocal()
     try:
         project = live_project(db, project_id)
         if project is None:
             return []
         rows = deliver(db, project, direct_to_send(db, project, domains, geos), trigger=trigger,
+                       engine=ua_engine(engine or project.direct_check_engine),
                        exclusive=exclusive, give_up_after=GIVE_UP_AFTER)
         for r in rows:
             db.refresh(r)
@@ -1272,7 +1373,8 @@ def amp_today_check(project_id: int) -> None:
         project = live_project(db, project_id)
         if project is None or not project.amp_check_enabled:
             return
-        deliver(db, project, amp_today_to_send(db, project), trigger=AMP_TRIGGER, give_up_after=GIVE_UP_AFTER)
+        deliver(db, project, amp_today_to_send(db, project), trigger=AMP_TRIGGER,
+                engine=ua_engine(project.amp_check_engine), give_up_after=GIVE_UP_AFTER)
     except Exception:  # noqa: BLE001
         log.exception("proxy checker: the check of today's AMP domains of project %s failed", project_id)
     finally:

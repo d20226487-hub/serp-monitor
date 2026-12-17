@@ -28,6 +28,47 @@ const MODES: ProxyCheckerMode[] = ["inherit", "off", "daily"];
 const MODES_WITH_AFTER_RUN: ProxyCheckerMode[] = ["inherit", "off", "after_run", "daily"];
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** The engines with a user agent of their own at the Proxy Checker (user,
+ *  2026-12-17: "specify user agents per search engines"). */
+export const UA_ENGINES = ["google", "yandex"] as const;
+
+/** Whose user agent a check goes with: Google's by default, "but let the user
+ *  pick as well" (user, 2026-12-17). */
+export function UaSelect({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
+  const { t } = useT();
+  const s = t.tools.proxyChecker;
+  return (
+    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400" title={s.uaPickHint}>
+      {s.uaPick}
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={e => onChange(e.target.value)}
+        className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+      >
+        {UA_ENGINES.map(e => <option key={e} value={e}>{s.uaEngine[e]}</option>)}
+      </select>
+    </label>
+  );
+}
+
+/** Which user agent a row's answer is from. */
+export function UaTag({ ua }: { ua: string | undefined }) {
+  const { t } = useT();
+  const s = t.tools.proxyChecker;
+  const name = s.uaEngine[ua || "google"] ?? ua ?? "";
+  return (
+    <span
+      title={s.uaTagHint(name)}
+      className={`inline-block whitespace-nowrap rounded px-1 py-px text-[10px] font-medium uppercase tracking-wide ${
+        ua === "yandex"
+          ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+          : "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300"
+      }`}
+    >{s.uaTag(name)}</span>
+  );
+}
+
 /** The server keeps the daily time in UTC; people think in their own clock. */
 export function utcToLocalTime(hhmm: string | null | undefined): string {
   if (!hhmm || !/^\d\d:\d\d$/.test(hhmm)) return "";
@@ -215,6 +256,8 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
   const [per, setPer] = useState("");
   // How many requests may be out at the same time, as typed.
   const [atOnce, setAtOnce] = useState("");
+  // Engine → its user agent, as typed ("" = the Proxy Checker's own).
+  const [agents, setAgents] = useState<Record<string, string>>({});
 
   function take(next: ProxyCheckerConnection) {
     setData(next);
@@ -222,6 +265,7 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
     setWait(String(next.timeout_minutes));
     setPer(String(next.per_request));
     setAtOnce(String(next.at_once));
+    setAgents({ ...next.user_agents });
   }
 
   // Saved the moment it is clicked, on its own: the address and token above
@@ -266,6 +310,7 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
       take(await api.saveProxyChecker({
         url: url.trim(), ...(token.trim() ? { token: token.trim() } : {}), timeout_minutes: minutes,
         per_request: perRequest, at_once: together,
+        user_agents: Object.fromEntries(UA_ENGINES.map(e => [e, (agents[e] ?? "").trim()])),
       }));
       setToken("");
       setMsg(t.common.saved);
@@ -399,6 +444,28 @@ export function ProxyCheckerSettings({ onError }: { onError: (msg: string | null
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">{s.atOnceHint(data.at_once_range[0], data.at_once_range[1])}</p>
             {Number(atOnce) > 1 && <Callout tone="warn" icon="alert">{s.atOnceMore}</Callout>}
+          </div>
+          {/* User, 2026-12-17: "let us specify user agents per search engines
+              … Yandex will have this value by default: YandexBot". */}
+          <div className="space-y-2">
+            <label className="block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{s.uaTitle}</label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {UA_ENGINES.map(e => (
+                <div key={e} className="space-y-1">
+                  <span className="text-xs text-slate-600 dark:text-slate-400">{s.uaFor(s.uaEngine[e])}</span>
+                  <input
+                    type="text"
+                    value={agents[e] ?? ""}
+                    maxLength={500}
+                    placeholder={s.uaOwn}
+                    onChange={ev => setAgents(a => ({ ...a, [e]: ev.target.value }))}
+                    className={`${inputClass} font-mono text-xs`}
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{s.uaDefault(data.user_agent_defaults?.[e] ?? "")}</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{s.uaHint}</p>
           </div>
           <QueueNow />
           <div className="flex flex-wrap items-center gap-2">

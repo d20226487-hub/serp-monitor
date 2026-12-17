@@ -28,7 +28,7 @@ def _run(r: CheckGroupRun) -> dict:
     return {"id": r.id, "started_at": r.started_at, "finished_at": r.finished_at, "requests": r.requests,
             "done": r.done, "failed": r.failed, "stopped": r.stopped, "error": r.error, "blocked": r.blocked,
             "blocked_money": r.blocked_money, "unanswered": r.unanswered, "retry_at": r.retry_at,
-            "money_only": bool(r.money_only), "group_size": r.group_size,
+            "money_only": bool(r.money_only), "group_size": r.group_size, "engine": pc.ua_engine(r.engine),
             # It was gone on with by itself, or a pause called that off: it will not be.
             "retried": bool(r.retries) and r.retry_at is None}
 
@@ -47,6 +47,8 @@ def _group(db: Session, g: CheckGroup) -> dict:
         "id": g.id, "name": g.name, "geos": g.geos, "hours": g.hours, "since": g.since, "paused": g.paused,
         # Only the money domains are checked (they are what `checked` says).
         "money_only": len(gc.checked(g)) < len(g.domains),
+        # Whose user agent the Proxy Checker opens its domains with.
+        "engine": pc.ua_engine(g.engine),
         "next_run": gc.next_moment(g), "amps_at": g.amps_at, "looking": gc.looking(g.id),
         # AMP domains entered by hand that the latest check was made without, by
         # their domain, and what asking about them takes; and whether AMP
@@ -100,6 +102,8 @@ class GroupIn(BaseModel):
     since: datetime
     #: Check only the money domains (and their AMP domains).
     money_only: bool = False
+    #: Whose user agent the Proxy Checker opens them with (pc.UA_ENGINES).
+    engine: str = "google"
 
 
 def _take(db: Session, project: Project, group: CheckGroup, payload: GroupIn) -> None:
@@ -136,6 +140,9 @@ def _take(db: Session, project: Project, group: CheckGroup, payload: GroupIn) ->
     group.name, group.domains, group.geos = name, list(domains.values()), geos
     group.hours, group.since = payload.hours, since
     group.money_only = payload.money_only and any(d["money"] for d in domains.values())
+    if payload.engine not in pc.UA_ENGINES:
+        raise HTTPException(400, f"The user agent must be one of {', '.join(pc.UA_ENGINES)}")
+    group.engine = payload.engine
     group.amps = {d: a for d, a in (group.amps or {}).items() if d in domains}
 
 

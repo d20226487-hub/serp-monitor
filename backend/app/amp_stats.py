@@ -90,6 +90,8 @@ class Config(NamedTuple):
     anchor: datetime | None = None
     #: AMP domains named before this are not followed (but today's are).
     enabled_at: datetime | None = None
+    #: Whose user agent the Proxy Checker opens them with (pc.UA_ENGINES).
+    engine: str = pc.DEFAULT_ENGINE
 
 
 def _read(db: Session, key: str) -> dict:
@@ -121,7 +123,8 @@ def _stamp(value) -> datetime | None:
 def config(db: Session) -> Config:
     raw = _read(db, KEY_CONFIG)
     return Config(bool(raw.get("enabled")), raw.get("time") or DEFAULT_TIME, int(raw.get("hours") or DEFAULT_HOURS),
-                  int(raw.get("periods") or DEFAULT_PERIODS), _stamp(raw.get("anchor")), _stamp(raw.get("enabled_at")))
+                  int(raw.get("periods") or DEFAULT_PERIODS), _stamp(raw.get("anchor")), _stamp(raw.get("enabled_at")),
+                  pc.ua_engine(raw.get("engine")))
 
 
 def first_moment(now: datetime, hhmm: str, hours: int) -> datetime:
@@ -145,7 +148,7 @@ def moment_before(cfg: Config, now: datetime) -> datetime | None:
 
 
 def save_config(db: Session, *, enabled: bool, time: str, hours: int, periods: int,
-                now: datetime | None = None) -> Config:
+                engine: str | None = None, now: datetime | None = None) -> Config:
     """ValueError on a value out of range. The moments move only when the
     time or the interval does, or on switching on."""
     if not pc.valid_time(time):
@@ -154,6 +157,8 @@ def save_config(db: Session, *, enabled: bool, time: str, hours: int, periods: i
         raise ValueError(f"The interval must be {HOURS_MIN}–{HOURS_MAX} hours")
     if not PERIODS_MIN <= periods <= PERIODS_MAX:
         raise ValueError(f"The limit must be {PERIODS_MIN}–{PERIODS_MAX} checks")
+    if engine is not None and engine not in pc.UA_ENGINES:
+        raise ValueError(f"The user agent must be one of {', '.join(pc.UA_ENGINES)}")
     now = now or utcnow()
     old = config(db)
     anchor, since = old.anchor, old.enabled_at
@@ -161,7 +166,7 @@ def save_config(db: Session, *, enabled: bool, time: str, hours: int, periods: i
         anchor = first_moment(now, time, hours)
     if enabled and not old.enabled:
         since = now
-    cfg = Config(enabled, time, hours, periods, anchor, since)
+    cfg = Config(enabled, time, hours, periods, anchor, since, engine or old.engine)
     _write(db, KEY_CONFIG, {**cfg._asdict(), "anchor": anchor and anchor.isoformat(),
                             "enabled_at": since and since.isoformat()})
     db.commit()
@@ -364,10 +369,12 @@ def _ask(db: Session, conn: dict, project_id: int, geo: str, ids: list[int], wai
         return [], True
     domains = list(tracks)
     db.commit()                                 # nothing is held open while it is out
+    engine = config(db).engine
     sent = pc.send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait,
-                       who={"kind": "stats", "project_id": project_id})
+                       who={"kind": "stats", "project_id": project_id}, user_agent=pc.agent_for(engine))
     now = utcnow()
-    db.add(ToolDelivery(tool=pc.TOOL, project_id=project_id, trigger=pc.STATS_TRIGGER, geo=geo, domains=domains,
+    db.add(ToolDelivery(tool=pc.TOOL, project_id=project_id, trigger=pc.STATS_TRIGGER, geo=geo, engine=engine,
+                        domains=domains,
                         ok=sent.ok, status_code=sent.status_code, response=sent.excerpt, request=sent.request,
                         response_raw=sent.raw, duration_ms=None if sent.seconds is None else round(sent.seconds * 1000)))
     if not sent.ok:

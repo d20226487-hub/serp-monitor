@@ -96,6 +96,10 @@ class Project(Base):
     # overwrite this scheduled check if it happens later").
     amp_check_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     amp_check_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    #: Whose user agent the Proxy Checker opens them with (proxy_checker.UA_ENGINES); NULL = Google's.
+    amp_check_engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: And "Check now"'s, the last one chosen.
+    direct_check_engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
     #: When it was put in the trash (naive UTC); NULL: it is not there. See
     #: trash.py, and live_projects.py for what "in the trash" hides.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -338,6 +342,8 @@ class ToolDelivery(Base):
     #: or to the failure. NULL on rows from before it was kept.
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sent_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    #: Whose user agent went with it (proxy_checker.UA_ENGINES); NULL = Google's / before the choice.
+    engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class ProxyCheckerSend(Base):
@@ -394,6 +400,9 @@ class DomainProxyCheckLog(Base):
     statuses: Mapped[dict] = mapped_column(JSON, default=dict)
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     delivery_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Whose user agent the domain was opened with (proxy_checker.UA_ENGINES).
+    #: NULL: before there was a choice — the Proxy Checker's own, Google's now.
+    engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class ErrorGroup(Base):
@@ -589,6 +598,8 @@ class CheckGroup(Base):
     #: Only the money domains, and their AMP domains, are checked; the others
     #: stay in the group (user, 2026-12-15). Means nothing with none marked.
     money_only: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
+    #: Whose user agent the Proxy Checker opens them with; NULL = Google's.
+    engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -608,6 +619,8 @@ class CheckGroupRun(Base):
     #: Made of the money domains only: `domains` are those, of `group_size`.
     money_only: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     group_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The group's user agent when this check ran; NULL = Google's.
+    engine: Mapped[str | None] = mapped_column(String(16), nullable=True)
     #: The requests it takes, those made, and those refused or not answered.
     requests: Mapped[int] = mapped_column(Integer, default=0)
     done: Mapped[int] = mapped_column(Integer, default=0)

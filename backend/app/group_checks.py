@@ -246,7 +246,8 @@ def run(group_id: int, now: datetime | None = None, client: httpx.Client | None 
         sent = checked(group)
         row = CheckGroupRun(group_id=group.id, project_id=project.id, started_at=utcnow(), geos=list(group.geos),
                             domains=[{"domain": d["domain"], "money": bool(d.get("money"))} for d in sent],
-                            money_only=len(sent) < len(group.domains), group_size=len(group.domains))
+                            money_only=len(sent) < len(group.domains), group_size=len(group.domains),
+                            engine=pc.ua_engine(group.engine))
         db.add(row)
         db.commit()
         run_id = row.id
@@ -359,6 +360,11 @@ def _send(db: Session, conn: dict, project_id: int, group_id: int, run_id: int, 
     user pressed a button for it, so it goes first in the queue."""
     wait, silent = pc.timeout_minutes(), 0
     geos = list(dict.fromkeys(geo for geo, _ in requests))
+    # The user agent the group's check was made with, kept on the check: a
+    # check gone on with later goes on as it began.
+    started = db.get(CheckGroupRun, run_id)
+    engine = pc.ua_engine(started.engine if started else None)
+    user_agent = pc.agent_for(engine)
     with pc._sending(project_id, pc.GROUP_TRIGGER, geos, requests=len(requests), exclusive=False) as progress:
         for n, (geo, domains) in enumerate(requests, 1):
             # Read again each time: a check can take long, and the user may
@@ -369,11 +375,13 @@ def _send(db: Session, conn: dict, project_id: int, group_id: int, run_id: int, 
                 return "paused"
             db.commit()
             sent = pc.send_one(conn["url"], conn["token"], geo, domains, client, wait_minutes=wait, urgent=urgent,
+                               user_agent=user_agent,
                                who={"kind": "group", "project_id": project_id, "group_id": group_id,
                                     "send": progress["number"]})
             now = utcnow()
             db.add(ToolDelivery(
-                tool=pc.TOOL, project_id=project_id, trigger=pc.GROUP_TRIGGER, geo=geo, domains=domains, ok=sent.ok,
+                tool=pc.TOOL, project_id=project_id, trigger=pc.GROUP_TRIGGER, geo=geo, engine=engine, domains=domains,
+                ok=sent.ok,
                 status_code=sent.status_code, response=sent.excerpt, request=sent.request, response_raw=sent.raw,
                 duration_ms=None if sent.seconds is None else round(sent.seconds * 1000)))
             for domain, statuses in (pc.read_answer(sent.data, domains) if sent.ok else {}).items():

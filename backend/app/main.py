@@ -129,6 +129,13 @@ def _migrate_sqlite_columns() -> None:
         # The scheduled check of today's AMP domains.
         ("projects", "amp_check_enabled", "BOOLEAN NOT NULL DEFAULT 0"),
         ("projects", "amp_check_time", "VARCHAR(5)"),
+        # Whose user agent the Proxy Checker opens a domain with.
+        ("projects", "amp_check_engine", "VARCHAR(16)"),
+        ("projects", "direct_check_engine", "VARCHAR(16)"),
+        ("domain_proxy_check_log", "engine", "VARCHAR(16)"),
+        ("tool_deliveries", "engine", "VARCHAR(16)"),
+        ("check_groups", "engine", "VARCHAR(16)"),
+        ("check_group_runs", "engine", "VARCHAR(16)"),
         ("projects", "geos", "JSON"),
         ("projects", "proxy_checker_geos", "JSON"),
         # "Check now", and the timer it had (read by nothing now).

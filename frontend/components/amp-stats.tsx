@@ -14,7 +14,7 @@ import {
 import { Icon } from "@/components/icons";
 import { Tip } from "@/components/tip";
 import { useFirstRows } from "@/components/first-rows";
-import { localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
+import { UaSelect, localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
 
 /**
  * AMP statistics (user, 2026-12-13): how soon AMP domains are blocked, how
@@ -73,6 +73,7 @@ export function AmpStatsSettings({ onError }: { onError: (msg: string | null) =>
   const [hours, setHours] = useState("24");
   const [own, setOwn] = useState(false);
   const [periods, setPeriods] = useState("10");
+  const [engine, setEngine] = useState("google");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // Project → its GEOs, for the ones touched and not saved yet.
@@ -86,6 +87,7 @@ export function AmpStatsSettings({ onError }: { onError: (msg: string | null) =>
     setHours(String(next.hours));
     setOwn(!USUAL.includes(next.hours));
     setPeriods(String(next.periods));
+    setEngine(next.engine ?? "google");
   }
   useEffect(() => {
     api.getAmpStatsSetting().then(take).catch(e => onError(e?.message ?? "Failed to load the AMP statistics settings"));
@@ -102,7 +104,7 @@ export function AmpStatsSettings({ onError }: { onError: (msg: string | null) =>
   const same = (a: string[], b: string[]) => [...a].sort().join() === [...b].sort().join();
   const geosOf = (pr: AmpStatsSetting["projects"][number]) => picked[pr.id] ?? pr.geos;
   const changed = Object.fromEntries(data.projects.filter(pr => !same(geosOf(pr), pr.geos)).map(pr => [pr.id, geosOf(pr)]));
-  const dirty = Object.keys(changed).length > 0 || enabled !== data.enabled || time !== utcToLocalTime(data.time) || h !== data.hours || p !== data.periods;
+  const dirty = Object.keys(changed).length > 0 || enabled !== data.enabled || time !== utcToLocalTime(data.time) || h !== data.hours || p !== data.periods || engine !== data.engine;
   const wait = h === null || !timeOk ? null : hoursUntilCheck(localToUtcTime(time), data.rotator_times, h);
   const next = serverTime(data.next_run);
 
@@ -110,7 +112,7 @@ export function AmpStatsSettings({ onError }: { onError: (msg: string | null) =>
     if (h === null || p === null) return;
     setBusy(true); setMsg(null); onError(null);
     try {
-      take(await api.saveAmpStatsSetting({ enabled, time: localToUtcTime(time), hours: h, periods: p, projects: changed }));
+      take(await api.saveAmpStatsSetting({ enabled, time: localToUtcTime(time), hours: h, periods: p, engine, projects: changed }));
       setMsg(t.common.saved);
       window.dispatchEvent(new Event(STATS_EVENT));
     } catch (e: any) {
@@ -178,6 +180,9 @@ export function AmpStatsSettings({ onError }: { onError: (msg: string | null) =>
               className={`${inputClass} !w-24`}
             />
           </label>
+          <div className="self-end pb-1">
+            <UaSelect value={engine} onChange={edit(setEngine)} />
+          </div>
         </div>
         {h === null && <Callout tone="warn" icon="alert">{x.badHours(...data.hours_range)}</Callout>}
         {p === null && <Callout tone="warn" icon="alert">{x.badPeriods(...data.periods_range)}</Callout>}

@@ -90,16 +90,19 @@ def test_the_overview_today_tells_the_story(db):
     p = demo_seed.seed(db, NOW)
     got = tools.project_blocks_failing(
         p.id, (NOW - timedelta(hours=5)).isoformat(), (NOW + timedelta(hours=1)).isoformat(), db)
-    main = {(r["geo"], r["domain"]): r for r in got["rows"]}
+    # A row per (country, domain, user agent): one both engines show was
+    # checked once with each, and each answer is a row of its own.
+    main = {(r["geo"], r["domain"], r["ua"]): r for r in got["rows"]}
     assert {key: r["engines"] for key, r in main.items()} == {
-        ("KZ", demo_seed.ONE): ["google", "yandex"],      # in both engines
-        ("KG", demo_seed.TWO): ["google"],
-        ("KZ", demo_seed.TWO): ["yandex"],                # Yandex only
-        ("KG", demo_seed.THREE): [],                      # dropped out of Google KG today
-        ("KZ", demo_seed.THREE): [],                      # checked without a SERP
+        ("KZ", demo_seed.ONE, "google"): ["google"],      # in both engines
+        ("KZ", demo_seed.ONE, "yandex"): ["yandex"],
+        ("KG", demo_seed.TWO, "google"): ["google"],
+        ("KZ", demo_seed.TWO, "yandex"): ["yandex"],      # Yandex only
+        ("KG", demo_seed.THREE, "google"): [],            # dropped out of Google KG today
+        ("KZ", demo_seed.THREE, "google"): [],            # checked without a SERP
     }
-    assert main[("KG", demo_seed.THREE)]["direct"] is False
-    assert main[("KZ", demo_seed.THREE)]["direct"] is True
+    assert main[("KG", demo_seed.THREE, "google")]["direct"] is False
+    assert main[("KZ", demo_seed.THREE, "google")]["direct"] is True
     # Today's AMP domains only: yesterday's one of site-one failed too, and is not here.
     assert {(r["geo"], r["domain"]) for r in got["amp_rows"]} == {
         ("KZ", "amp-one-sun.example"), ("KG", "amp-two-sat.example")}

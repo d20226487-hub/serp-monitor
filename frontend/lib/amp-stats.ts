@@ -126,6 +126,8 @@ export type AmpStatsSetting = {
   time: string;
   hours: number;
   periods: number;
+  /** Whose user agent the Proxy Checker opens them with. */
+  engine: string;
   hours_range: [number, number];
   periods_range: [number, number];
   next_run: string | null;

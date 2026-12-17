@@ -11,7 +11,7 @@ function row(domain: string, by: Record<string, ReturnType<typeof standing>>, fa
   const proxies: Record<string, string> = { "KZ - A": "PASS", "KZ - B": "PASS", "KZ - C": "PASS" };
   Object.keys(proxies).slice(0, failing).forEach(k => { proxies[k] = "FAIL"; });
   return {
-    geo: "KZ", domain, kind: "not_pass", proxies, checked_at: "2026-11-29T06:00:00",
+    geo: "KZ", domain, ua: "google", kind: "not_pass", proxies, checked_at: "2026-11-29T06:00:00",
     keywords: best ? best[1].keywords : (null as unknown as number), engines,
     best_position: best ? best[1].best_position : null, best_keyword: best ? best[1].best_keyword : null,
     best_engine: best ? best[0] : null, last_seen: null, by_engine: by,

@@ -314,13 +314,21 @@ def seed(db: Session, now: datetime | None = None) -> Project:
         """AMP host → site, for every AMP domain named up to day k."""
         return {host: site for d in DAYS if d >= k for site, host in amp[d].items()}
 
-    def carried(rows: list[tuple], k: int) -> dict[str, list[str]]:
-        """What a send after day k's answer carried — the app's own rules."""
+    def carried(rows: list[tuple], k: int) -> dict[str, dict[str, list[str]]]:
+        """What a send after day k's answer carried, per user agent — the
+        app's own rules (pc.to_send_engines)."""
         known = amp_known(k)
-        everything = pc.group_found(rows, SITES, known)
         in_google = pc.group_found(rows, SITES, known, engine="google")
         today = {site: [host] for site, host in amp[k].items()}
-        return pc.add_amp(pc.keep_geos(everything, GEOS), today, carriers=in_google)
+        out = {}
+        for engine in pc.UA_ENGINES:
+            mine = [r for r in rows if pc.ua_engine(r[4]) == engine]
+            kept = pc.keep_geos(pc.group_found(mine, SITES, known), GEOS) if mine else {}
+            if engine == "google":
+                kept = pc.add_amp(kept, today, carriers=in_google)
+            if kept:
+                out[engine] = kept
+        return out
 
     # Which proxies did not pass, per send: (send, country, domain) → proxies.
     a0, a1, a2 = amp[0], amp[1], amp[2]
@@ -339,10 +347,11 @@ def seed(db: Session, now: datetime | None = None) -> Project:
         ("direct_manual", "KZ", THREE): {"C"},
     }
 
-    def record(tag: str, trigger: str, at: datetime, by_geo: dict[str, list[str]], k: int,
+    def record(tag: str, trigger: str, at: datetime, by_engine: dict[str, dict[str, list[str]]], k: int,
                run_id: int | None) -> None:
         parents = amp_known(k)
-        for i, (geo, domains) in enumerate(sorted(by_geo.items())):
+        sends = [(engine, geo, domains) for engine, by_geo in by_engine.items() for geo, domains in sorted(by_geo.items())]
+        for i, (engine, geo, domains) in enumerate(sends):
             # What the Stats tab calls blocked by then fails here as well.
             answer = {d: _status(geo, failing.get((tag, geo, d))
                                  or ({"A", "B"} if (geo, d) in blocked and blocked[(geo, d)] <= at else set()))
@@ -350,6 +359,7 @@ def seed(db: Session, now: datetime | None = None) -> Project:
             took = 450 + 130 * len(domains)
             sent_at = at + timedelta(seconds=2 * i)
             delivery = ToolDelivery(tool=pc.TOOL, project_id=project.id, run_id=run_id, trigger=trigger, geo=geo,
+                                    engine=engine,
                                     domains=list(domains), ok=True, status_code=200,
                                     response=json.dumps(answer, ensure_ascii=False)[:300], request=None,
                                     response_raw=None, duration_ms=took, sent_at=sent_at)
@@ -358,7 +368,7 @@ def seed(db: Session, now: datetime | None = None) -> Project:
             for d in domains:
                 db.add(DomainProxyCheckLog(project_id=project.id, geo=geo, domain=d, main_domain=parents.get(d),
                                            statuses=answer[d], checked_at=sent_at + timedelta(milliseconds=took),
-                                           delivery_id=delivery.id))
+                                           delivery_id=delivery.id, engine=engine))
 
     for k in sorted(DAYS, reverse=True):
         if k == 0:
@@ -369,7 +379,7 @@ def seed(db: Session, now: datetime | None = None) -> Project:
                runs[k].id)
     # "Check now" on the Blocks tab: site-three in KZ, where no SERP shows it.
     record("direct_manual", "direct_manual", run_at[0] + timedelta(hours=1),
-           pc.direct_by_geo([THREE], ["KZ"], {site: [host] for site, host in amp[0].items()}), 0, None)
+           {"google": pc.direct_by_geo([THREE], ["KZ"], {site: [host] for site, host in amp[0].items()})}, 0, None)
 
     _scheduled_checks(db, project, now, run_at, amp)
     db.commit()

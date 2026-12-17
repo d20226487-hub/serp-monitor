@@ -74,8 +74,8 @@ class TestAfterARun:
         sent = []
         monkeypatch.setattr(pc, "SessionLocal", Session)
         monkeypatch.setattr(pc, "auto_after_run", lambda: auto)
-        monkeypatch.setattr(pc, "to_send", lambda db, project, run_id=None: {"KZ": ["site-one.example"]})
-        monkeypatch.setattr(pc, "deliver", lambda db, project, by_geo, **kw: sent.append((project.id, kw)))
+        monkeypatch.setattr(pc, "to_send_engines", lambda db, project, run_id=None: {"google": {"KZ": ["site-one.example"]}})
+        monkeypatch.setattr(pc, "deliver_engines", lambda db, project, by_engine, **kw: sent.append((project.id, kw)))
         run_id, _ = finished_run(Session, mode)
         pc.after_run(run_id)
         return bool(sent)

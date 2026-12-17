@@ -28,7 +28,7 @@ def _setting(db: Session) -> dict:
     times = {endpoint_time(e) for e in endpoints if ".invalid/" not in e.url}
     with_rotator = {e.project_id for e in endpoints}
     return {
-        "enabled": cfg.enabled, "time": cfg.time, "hours": cfg.hours, "periods": cfg.periods,
+        "enabled": cfg.enabled, "time": cfg.time, "hours": cfg.hours, "periods": cfg.periods, "engine": cfg.engine,
         "hours_range": [st.HOURS_MIN, st.HOURS_MAX], "periods_range": [st.PERIODS_MIN, st.PERIODS_MAX],
         "next_run": st.next_run() if cfg.enabled else None, "connected": pc.connection_status()["connected"],
         # When the rotators are asked (HH:MM, UTC): a check before that sees
@@ -47,6 +47,8 @@ class SettingIn(BaseModel):
     time: str
     hours: int
     periods: int
+    #: Whose user agent the Proxy Checker opens them with. Omitted = unchanged.
+    engine: str | None = None
     #: Project → the GEOs to follow it in, none to leave it out; the ones not
     #: named stay as they are.
     projects: dict[int, list[str]] = {}

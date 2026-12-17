@@ -29,7 +29,7 @@ def db(monkeypatch):
 
 def blocks(db, p, start, end):
     got = tools.project_blocks(p.id, start.isoformat(), end.isoformat(), False, db)
-    return {(r["geo"], r["domain"]): r for r in got["rows"] + got["amp_rows"]}
+    return {(r["geo"], r["domain"], r["ua"]): r for r in got["rows"] + got["amp_rows"]}
 
 
 def test_a_row_without_an_answer_says_when_it_last_had_one(db):
@@ -37,10 +37,13 @@ def test_a_row_without_an_answer_says_when_it_last_had_one(db):
     later = NOW + timedelta(days=2)                          # nothing was checked on that day
     rows = blocks(db, p, later, later + timedelta(hours=12))
     assert rows and not any(r["proxies"] for r in rows.values())
-    for (geo, domain), r in rows.items():
-        latest = max((c.checked_at for c in db.query(DomainProxyCheckLog).filter_by(geo=geo, domain=domain)), default=None)
+    # Per user agent: a Yandex check is no answer to the Google row, nor the other way.
+    for (geo, domain, ua), r in rows.items():
+        latest = max((c.checked_at for c in db.query(DomainProxyCheckLog).filter_by(geo=geo, domain=domain)
+                      if (c.engine or "google") == ua), default=None)
         assert r["last_check"] == latest
-    assert rows[("KZ", demo_seed.ONE)]["last_check"] is not None
+    assert rows[("KZ", demo_seed.ONE, "google")]["last_check"] is not None
+    assert rows[("KZ", demo_seed.TWO, "yandex")]["last_check"] is not None
 
 
 def test_a_row_with_an_answer_has_its_own_and_another_projects_do_not_count(db):

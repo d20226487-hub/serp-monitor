@@ -825,3 +825,24 @@ def test_an_old_database_gets_the_indexes_of_its_added_columns(monkeypatch):
     with engine.connect() as c:
         have = {n for (n,) in c.execute(text("SELECT name FROM sqlite_master WHERE type = 'index'"))}
     assert {"ix_results_shown_host", "ix_jobs_project_id"} <= have
+
+
+def test_the_groups_user_agent_goes_with_every_request(db, project):
+    """User, 2026-12-17: Google's user agent by default, "but let the user pick"."""
+    agents = []
+
+    def answer(request):
+        body = json.loads(request.content)["DailyCheck"]
+        agents.append(body.get("user_agent"))
+        return httpx.Response(200, json={d: {f"{body['geo']} - A": "PASS"} for d in body["domains"]})
+    client = httpx.Client(transport=httpx.MockTransport(answer))
+    yandex = group(db, project, engine="yandex")
+    gc.run(yandex.id, FIRST, client)
+    assert agents and set(agents) == {"YandexBot"}
+    google = group(db, project, name="G2")
+    agents.clear()
+    gc.run(google.id, FIRST, client)
+    assert agents and set(agents) == {None}          # Google's: none set, the Proxy Checker's own
+    db.expire_all()
+    assert {r.group_id: r.engine for r in db.query(CheckGroupRun)} == {yandex.id: "yandex", google.id: "google"}
+    assert {d.engine for d in db.query(ToolDelivery)} == {"yandex", "google"}

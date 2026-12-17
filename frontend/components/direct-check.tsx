@@ -6,7 +6,7 @@ import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, SectionTitle, serverTime } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { FIRST_ROWS, useFirstRows } from "@/components/first-rows";
-import { SendingNote, useWhileSending } from "@/components/proxy-checker";
+import { SendingNote, UaSelect, useWhileSending } from "@/components/proxy-checker";
 
 /**
  * Checking chosen domains for blocks now, whether or not any SERP shows them
@@ -53,9 +53,12 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
   const [msg, setMsg] = useState<string | null>(null);
   const [stopped, setStopped] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Whose user agent: the one chosen the last time, else Google's.
+  const [engine, setEngine] = useState("google");
 
   function take(next: DirectCheck) {
     setData(next);
+    setEngine(next.engine ?? "google");
     setAll(next.domains === null);
     setChosen(next.domains ?? []);
     setAllGeos(next.geos === null);
@@ -97,7 +100,7 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
   async function checkNow() {
     setBusy(true); setMsg(null); setErr(null); setStopped(false);
     try {
-      const res = await api.runDirectCheck(projectId, all ? null : checking, allGeos ? null : checkingGeos);
+      const res = await api.runDirectCheck(projectId, all ? null : checking, allGeos ? null : checkingGeos, engine);
       setData(res);
       setStopped(res.stopped);
       onChanged?.();
@@ -213,6 +216,7 @@ export function DirectCheckCard({ projectId, reloadKey = 0, onChanged }: {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <UaSelect value={engine} onChange={v => { setEngine(v); setMsg(null); }} disabled={busy} />
           <Button
             variant="primary"
             size="sm"

@@ -254,21 +254,22 @@ def project_amp_checks(
     project = project_or_404(db, project_id)
     since, until = _parse_stamp(start, "start"), _parse_stamp(end, "end")
     hosts = sorted({h for hs in pc.amp_of(db, project.id).values() for h in hs})
-    newest: dict[tuple[str, str], tuple[dict | None, object, str | None]] = {}
+    newest: dict[tuple[str, str, str], tuple[dict | None, object, str | None]] = {}
     for i in range(0, len(hosts), 400):
         # With the send each answer came with: the card says whether the
         # newest one is the scheduled check's or a SERP check's.
         q = (db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, DomainProxyCheckLog.statuses,
-                      DomainProxyCheckLog.checked_at, ToolDelivery.trigger)
+                      DomainProxyCheckLog.checked_at, ToolDelivery.trigger, DomainProxyCheckLog.engine)
              .outerjoin(ToolDelivery, ToolDelivery.id == DomainProxyCheckLog.delivery_id)
              .filter(DomainProxyCheckLog.project_id == project.id, DomainProxyCheckLog.domain.in_(hosts[i:i + 400])))
         if since is not None:
             q = q.filter(DomainProxyCheckLog.checked_at >= since)
         if until is not None:
             q = q.filter(DomainProxyCheckLog.checked_at < until)
-        for geo, domain, statuses, at, via in q.order_by(DomainProxyCheckLog.checked_at.desc(),
-                                                         DomainProxyCheckLog.id.desc()):
-            newest.setdefault((geo, domain), (statuses, at, via))
+        for geo, domain, statuses, at, via, engine in q.order_by(DomainProxyCheckLog.checked_at.desc(),
+                                                                 DomainProxyCheckLog.id.desc()):
+            # The newest per user agent: a Yandex check does not hide a Google one.
+            newest.setdefault((geo, domain, blocks.ua_of(engine)), (statuses, at, via))
     return blocks.amp_checks(newest, pc.send_geos(db, project))
 
 
@@ -276,6 +277,8 @@ class AmpCheckIn(BaseModel):
     enabled: bool
     #: HH:MM, UTC. Needed to turn it on; kept when it is turned off.
     time: str | None = None
+    #: Whose user agent the Proxy Checker opens them with. Omitted = unchanged.
+    engine: str | None = None
 
 
 def _amp_check_state(db: Session, project: Project) -> dict:
@@ -283,6 +286,7 @@ def _amp_check_state(db: Session, project: Project) -> dict:
     return {
         "enabled": bool(project.amp_check_enabled),
         "time": project.amp_check_time,
+        "engine": pc.ua_engine(project.amp_check_engine),
         "next_run": amp_check_next_run(project.id) if project.amp_check_enabled else None,
         # Where it goes, and how much: the GEOs sends go to, today's AMP domains.
         "geos": pc.send_geos(db, project),
@@ -304,7 +308,11 @@ def update_amp_check_schedule(project_id: int, payload: AmpCheckIn, db: Session 
         raise HTTPException(400, "The time must be HH:MM")
     if payload.enabled and not (payload.time or project.amp_check_time):
         raise HTTPException(400, "A scheduled check needs a time as HH:MM")
+    if payload.engine is not None and payload.engine not in pc.UA_ENGINES:
+        raise HTTPException(400, f"The user agent must be one of {', '.join(pc.UA_ENGINES)}")
     project.amp_check_enabled = payload.enabled
+    if payload.engine is not None:
+        project.amp_check_engine = payload.engine
     if payload.time is not None:
         project.amp_check_time = payload.time
     db.commit()

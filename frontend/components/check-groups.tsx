@@ -13,7 +13,7 @@ import { byGeo } from "@/lib/engine-groups";
 import { Button, Callout, Card, FilterChip, Pill, SectionTitle, inputClass, serverTime } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { useFirstRows } from "@/components/first-rows";
-import { CopyButton } from "@/components/proxy-checker";
+import { CopyButton, UaSelect, UaTag } from "@/components/proxy-checker";
 import { CountBadge, Failing, KindHeading } from "@/components/project-blocks";
 
 /**
@@ -531,6 +531,8 @@ function GroupForm({ data, group, onSave, onClose }: {
   const [text, setText] = useState(group?.domains.map(d => d.domain).join("\n") ?? "");
   const [money, setMoney] = useState<Set<string>>(() => new Set(group?.domains.filter(d => d.money).map(d => d.domain)));
   const [moneyOnly, setMoneyOnly] = useState(group?.money_only ?? false);
+  // Whose user agent: Google's unless chosen (user, 2026-12-17).
+  const [engine, setEngine] = useState(group?.engine ?? "google");
   const [geos, setGeos] = useState<string[]>(group?.geos ?? (data.project_geos.length === 1 ? data.project_geos : []));
   const [hours, setHours] = useState(String(group?.hours ?? 24));
   const [own, setOwn] = useState(group ? !USUAL_HOURS.includes(group.hours) : false);
@@ -563,7 +565,7 @@ function GroupForm({ data, group, onSave, onClose }: {
     try {
       await onSave({
         name, geos, hours: h, since: first.toISOString(), domains: domains.map(d => ({ domain: d, money: money.has(d) })),
-        money_only: moneyOnly && marked > 0,
+        money_only: moneyOnly && marked > 0, engine,
       });
       onClose();
     } catch (e) {
@@ -620,6 +622,10 @@ function GroupForm({ data, group, onSave, onClose }: {
           <p className={HINT}>{moneyOnly ? x.moneyOnlyOn(marked, domains.length) : x.moneyOnlyHint}</p>
         </div>
       )}
+
+      <div className="space-y-1">
+        <UaSelect value={engine} onChange={setEngine} />
+      </div>
 
       <div className="space-y-1">
         <span className="block text-sm font-medium">GEO</span>
@@ -932,6 +938,7 @@ function GroupTile({ projectId, g }: { projectId: number; g: CheckGroup }) {
         <span className="flex flex-wrap items-center gap-1.5">
           {g.paused ? <Pill tone="neutral" icon="dash">{x.paused}</Pill> : <Pill tone="neutral" icon="clock">{x.every(g.hours)}</Pill>}
           {g.geos.map(geo => <span key={geo} className={GEO_TAG}>{geo}</span>)}
+          <UaTag ua={g.engine} />
         </span>
         <span className={`flex flex-wrap gap-x-3 tabular-nums ${HINT}`}>
           {fact(x.domainCount(g.domains.length))}
@@ -1000,6 +1007,7 @@ export function CheckGroupPage({ projectId, groupId }: { projectId: number; grou
               <h1 className="break-words text-xl font-semibold tracking-tight">{g.name}</h1>
               {g.paused ? <Pill tone="neutral" icon="dash">{x.paused}</Pill> : <Pill tone="good" icon="clock">{x.every(g.hours)}</Pill>}
               {g.geos.map(geo => <span key={geo} className={GEO_TAG}>{geo}</span>)}
+              <UaTag ua={g.engine} />
               <div className="ml-auto flex flex-wrap gap-1.5">
                 <Button size="sm" disabled={busy || editing} onClick={() => setEditing(true)}>{x.edit}</Button>
                 <Button

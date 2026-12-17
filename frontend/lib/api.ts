@@ -189,14 +189,17 @@ export type AmpCheck = {
 export type AmpCheckSchedule = {
   enabled: boolean;
   time: string | null;
+  /** Whose user agent: "google" | "yandex". */
+  engine: string;
   next_run: string | null;
   /** Where it goes, and how many AMP domains it carries today. */
   geos: string[];
   domains: number;
   connected: boolean;
 };
-/** Today's AMP domains at the Proxy Checker in a period: domain → country → answer. */
-export type ProjectAmpChecks = { geos: string[]; checks: Record<string, Record<string, AmpCheck>> };
+/** Today's AMP domains at the Proxy Checker in a period: domain → country →
+ *  user agent ("google" | "yandex") → answer. */
+export type ProjectAmpChecks = { geos: string[]; checks: Record<string, Record<string, Record<string, AmpCheck>>> };
 export type ProjectAmpHistory = { rows: { domain: string; amp_domain: string; period: AmpPeriod }[] };
 
 /** The Blocks tab: one of the project's domains, in one country.
@@ -206,6 +209,9 @@ export type BlockKind = "not_pass" | "pass" | "unchecked";
 export type BlockRow = {
   geo: string;
   domain: string;
+  /** Whose user agent its answer is (or would be) from: "google" | "yandex".
+   *  A domain both engines show is a row for each. */
+  ua: string;
   /** On an AMP row: the project domain this is the AMP domain of. */
   main_domain?: string;
   /** On an AMP row: a SERP shows this AMP domain itself, and the standing
@@ -314,6 +320,9 @@ export type ProxyCheckerConnection = {
   /** How many requests may be out at the same time, and the range allowed. */
   at_once: number;
   at_once_range: [number, number];
+  /** Engine → the user agent its checks go with ("" = the Proxy Checker's own), and the defaults. */
+  user_agents: Record<string, string>;
+  user_agent_defaults: Record<string, string>;
   projects: {
     id: number; name: string; mode: ProxyCheckerMode; time: string | null;
     effective_mode: ProxyCheckerEffectiveMode;
@@ -393,6 +402,8 @@ export type DirectCheck = {
   /** Domain → its AMP domain(s) of the day, which go with it. */
   amp: Record<string, string[]>;
   last_at: string | null;
+  /** Whose user agent: the one chosen the last time, else Google's. */
+  engine: string;
   connected: boolean;
   /** The project's sends running now, of any kind. */
   sending: SendInProgress[];
@@ -1197,7 +1208,7 @@ export const api = {
   },
   getProxyChecker: () => req<ProxyCheckerConnection>("/settings/tools/proxy-checker"),
   getProxyCheckerQueue: () => req<ProxyCheckerQueue>("/settings/tools/proxy-checker/queue"),
-  saveProxyChecker: (body: { url?: string; token?: string; auto_after_run?: boolean; timeout_minutes?: number; per_request?: number; at_once?: number }) =>
+  saveProxyChecker: (body: { url?: string; token?: string; auto_after_run?: boolean; timeout_minutes?: number; per_request?: number; at_once?: number; user_agents?: Record<string, string | null> }) =>
     req<ProxyCheckerConnection>("/settings/tools/proxy-checker", { method: "PUT", body: JSON.stringify(body) }),
   clearProxyChecker: () =>
     req<ProxyCheckerConnection>("/settings/tools/proxy-checker", { method: "DELETE" }),
@@ -1240,7 +1251,7 @@ export const api = {
       `/projects/${id}/amp-domains/checks?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`,
     ),
   getAmpCheckSchedule: (id: number) => req<AmpCheckSchedule>(`/projects/${id}/amp-domains/check-schedule`),
-  setAmpCheckSchedule: (id: number, body: { enabled: boolean; time?: string | null }) =>
+  setAmpCheckSchedule: (id: number, body: { enabled: boolean; time?: string | null; engine?: string }) =>
     req<AmpCheckSchedule>(`/projects/${id}/amp-domains/check-schedule`, { method: "PUT", body: JSON.stringify(body) }),
   getProjectAmpHistory: (id: number, range: { start: string; end: string }) =>
     req<ProjectAmpHistory>(
@@ -1289,9 +1300,9 @@ export const api = {
   getDirectCheck: (id: number) => req<DirectCheck>(`/projects/${id}/direct-check`),
   /** Check these domains in these GEOs once, now (null = all). `stopped`: the
    *  Proxy Checker refused several requests in a row, and the rest was not sent. */
-  runDirectCheck: (id: number, domains: string[] | null, geos: string[] | null) =>
+  runDirectCheck: (id: number, domains: string[] | null, geos: string[] | null, engine?: string) =>
     req<DirectCheck & { sent: ToolDelivery[]; stopped: boolean }>(`/projects/${id}/direct-check/run`, {
-      method: "POST", body: JSON.stringify({ domains, geos }),
+      method: "POST", body: JSON.stringify({ domains, geos, ...(engine ? { engine } : {}) }),
     }),
   // The scheduled checks: the groups, and what one check found.
   getCheckGroups: (id: number) => req<CheckGroups>(`/projects/${id}/check-groups`),
@@ -1320,7 +1331,7 @@ export const api = {
   // one AMP domain's history, and the header's count.
   getAmpStatsSetting: () => req<AmpStatsSetting>("/settings/tools/amp-stats"),
   /** `projects`: the changed ones, with the GEOs to check each in. */
-  saveAmpStatsSetting: (body: { enabled: boolean; time: string; hours: number; periods: number; projects: Record<number, string[]> }) =>
+  saveAmpStatsSetting: (body: { enabled: boolean; time: string; hours: number; periods: number; engine?: string; projects: Record<number, string[]> }) =>
     req<AmpStatsSetting>("/settings/tools/amp-stats", { method: "PUT", body: JSON.stringify(body) }),
   ampStatsAlerts: () => req<AmpStatAlerts>("/amp-stats/alerts"),
   getAmpStats: (id: number, geo: string | null) =>

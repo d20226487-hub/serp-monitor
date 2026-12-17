@@ -5,6 +5,7 @@ import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { Tip } from "@/components/tip";
+import { UaTag } from "@/components/proxy-checker";
 import { useFirstRows } from "@/components/first-rows";
 import { ampNotTodays, ampPeriodText } from "@/lib/amp-period";
 import { byEngine, byGeo, elsewhere, whyEmpty } from "@/lib/engine-groups";
@@ -176,9 +177,12 @@ function StatusTable({ geo, rows, proxies, amp, note }: {
         </thead>
         <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
           {shown.map(r => (
-            <tr key={`${r.domain}|${r.main_domain ?? ""}`}>
+            <tr key={`${r.domain}|${r.main_domain ?? ""}|${r.ua}`}>
               <td className={TD}>
-                <div className="break-all font-mono text-xs">{r.domain}</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="break-all font-mono text-xs">{r.domain}</span>
+                  <UaTag ua={r.ua} />
+                </div>
                 <AmpLine r={r} />
                 <div className={`mt-0.5 ${HINT}`}>{note(r)}</div>
               </td>
@@ -479,9 +483,14 @@ function FailingTable({ rows, amp, engine, why }: { rows: BlockRow[]; amp: boole
         </thead>
         <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
           {shown.map(r => (
-            <tr key={`${r.geo}|${r.domain}|${r.main_domain ?? ""}`}>
+            <tr key={`${r.geo}|${r.domain}|${r.main_domain ?? ""}|${r.ua}`}>
               <td className={TD}>
-                <div className="break-all font-mono text-xs">{r.domain}</div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="break-all font-mono text-xs">{r.domain}</span>
+                  {/* Under an engine's heading its own user agent goes
+                      without saying; elsewhere, it is said. */}
+                  {(!engine || r.ua !== engine) && <UaTag ua={r.ua} />}
+                </div>
                 <AmpLine r={r} />
               </td>
               <td className={TD}><Failing r={r} /></td>

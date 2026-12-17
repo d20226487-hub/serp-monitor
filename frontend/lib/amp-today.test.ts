@@ -59,24 +59,30 @@ describe("notSwitched", () => {
 
 describe("today's AMP domains at the Proxy Checker", () => {
   const at = "2026-12-15T04:00:00";
+  const pass = { kind: "pass" as const, failing: [], proxies: 3, checked_at: at };
   const checks = {
     geos: ["KG", "KZ"],
     checks: {
       "amp-one.example": {
-        KG: { kind: "not_pass" as const, failing: ["KG - Provider A"], proxies: 3, checked_at: at },
-        KZ: { kind: "pass" as const, failing: [], proxies: 3, checked_at: at },
+        KG: { google: { kind: "not_pass" as const, failing: ["KG - Provider A"], proxies: 3, checked_at: at } },
+        KZ: { yandex: { ...pass, kind: "not_pass" as const }, google: pass },
       },
-      "amp-two.example": { KZ: { kind: "pass" as const, failing: [], proxies: 3, checked_at: at } },
+      "amp-two.example": { KZ: { google: pass } },
     },
   };
 
-  it("gives every country, an unchecked one as null", () => {
-    expect(ampCells(checks, "amp-two.example").map(c => [c.geo, c.check?.kind ?? null]))
-      .toEqual([["KG", null], ["KZ", "pass"]]);
-    expect(ampCells(checks, "amp-three.example").every(c => c.check === null)).toBe(true);
+  it("gives every country, an unchecked one with no answers", () => {
+    expect(ampCells(checks, "amp-two.example").map(c => [c.geo, c.checks.map(x => x.check.kind)]))
+      .toEqual([["KG", []], ["KZ", ["pass"]]]);
+    expect(ampCells(checks, "amp-three.example").every(c => c.checks.length === 0)).toBe(true);
   });
 
-  it("counts a domain once, however many sites or countries", () => {
+  it("gives one answer per user agent, Google's first", () => {
+    expect(ampCells(checks, "amp-one.example")[1].checks.map(x => [x.ua, x.check.kind]))
+      .toEqual([["google", "pass"], ["yandex", "not_pass"]]);
+  });
+
+  it("counts a domain once, however many sites, countries or user agents", () => {
     expect(ampCheckCounts(checks, ["amp-one.example", "amp-one.example", "amp-two.example", "amp-three.example"]))
       .toEqual({ notPass: 1, checked: 2 });
   });

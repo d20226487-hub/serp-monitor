@@ -137,7 +137,7 @@ def test_the_confirmation_lists_what_there_is(client, full):
     assert (c["jobs"], c["runs"], c["results"]) == (1, 18, 1080)
     assert c["scheduled_jobs"] == [demo_seed.JOB_NAME] and c["sends_on_schedule"] is True
     assert (c["domains"], c["geos"], c["clusters"], c["notes"]) == (3, 2, 2, True)
-    assert (c["amp_endpoints"], c["amp_history"], c["answers"], c["sends"]) == (1, 53, 226, 39)
+    assert (c["amp_endpoints"], c["amp_history"], c["answers"], c["sends"]) == (1, 53, 245, 58)
 
 
 # --- in the trash: hidden ------------------------------------------------------
@@ -213,7 +213,7 @@ def test_a_restart_takes_off_the_ones_left_in_the_job_store(db, ticks, full):
 
 def test_a_tick_already_on_its_way_starts_no_scan_and_sends_nothing(db, full, monkeypatch):
     sent, asked, ran = [], [], []
-    monkeypatch.setattr(pc, "deliver", lambda *a, **k: sent.append(a) or [])
+    monkeypatch.setattr(pc, "deliver_engines", lambda *a, **k: sent.append(a) or [])
     monkeypatch.setattr(amp_rotator, "fetch", lambda url, user, password, domains, client=None: (
         asked.append(list(domains)), amp_rotator.Fetched(False, None, {}, "not asked"))[1])
     monkeypatch.setattr(amp_rotator, "credentials", lambda: ("login", "password"))

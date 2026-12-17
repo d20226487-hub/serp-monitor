@@ -62,6 +62,8 @@ export type CheckGroupRun = {
   /** Made of the money domains only, of `group_size` in the group then. */
   money_only: boolean;
   group_size: number | null;
+  /** Whose user agent it was made with. */
+  engine?: string;
 };
 
 export type CheckGroup = {
@@ -74,6 +76,8 @@ export type CheckGroup = {
   paused: boolean;
   /** Only the money domains, and their AMP domains, are checked. */
   money_only: boolean;
+  /** Whose user agent the Proxy Checker opens its domains with. */
+  engine: string;
   next_run: string | null;
   amps_at: string | null;
   /** The AMP domains are being looked up now. */
@@ -113,6 +117,7 @@ export type CheckGroupIn = {
   hours: number;
   since: string;
   money_only: boolean;
+  engine: string;
 };
 
 export type CheckGroupRow = {

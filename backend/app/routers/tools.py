@@ -65,6 +65,9 @@ class ProxyCheckerConnectionIn(BaseModel):
     per_request: int | None = None
     #: How many requests may be out at the same time. Omitted = unchanged.
     at_once: int | None = None
+    #: Engine → its user agent ("" = the Proxy Checker's own). Engines not
+    #: named are unchanged; null = back to the default.
+    user_agents: dict[str, str | None] | None = None
 
 
 @router.get("/settings/tools/proxy-checker")
@@ -83,6 +86,8 @@ def get_proxy_checker(db: Session = Depends(get_db)):
         "per_request": pc.per_request(), "per_request_range": [pc.PER_REQUEST_MIN, pc.PER_REQUEST_MAX],
         "per_request_default": pc.DOMAINS_PER_REQUEST,
         "at_once": pc.at_once(), "at_once_range": [pc.AT_ONCE_MIN, pc.AT_ONCE_MAX],
+        # Engine → the user agent its checks go with ("" = the Proxy Checker's own).
+        "user_agents": pc.user_agents(), "user_agent_defaults": pc.DEFAULT_UA,
         "slowest": pc.slowest(db, leave_out=[p.id for p in db.query(Project).all() if made_up(db, p)]),
         "projects": projects, "deliveries": _recent(db),
     }
@@ -101,6 +106,11 @@ def update_proxy_checker(payload: ProxyCheckerConnectionIn, db: Session = Depend
         raise HTTPException(400, f"A request takes {pc.PER_REQUEST_MIN}–{pc.PER_REQUEST_MAX} domains")
     if payload.at_once is not None and not (pc.AT_ONCE_MIN <= payload.at_once <= pc.AT_ONCE_MAX):
         raise HTTPException(400, f"{pc.AT_ONCE_MIN}–{pc.AT_ONCE_MAX} requests at a time")
+    unknown = [e for e in (payload.user_agents or {}) if e not in pc.UA_ENGINES]
+    if unknown:
+        raise HTTPException(400, f"No user agent is set for {', '.join(unknown)}")
+    if any(v and len(v) > pc.UA_MAX for v in (payload.user_agents or {}).values()):
+        raise HTTPException(400, f"A user agent is at most {pc.UA_MAX} characters")
     pc.set_connection(url=url, token=payload.token)
     if payload.auto_after_run is not None:
         pc.set_auto_after_run(payload.auto_after_run)
@@ -110,6 +120,8 @@ def update_proxy_checker(payload: ProxyCheckerConnectionIn, db: Session = Depend
         pc.set_per_request(payload.per_request)
     if payload.at_once is not None:
         pc.set_at_once(payload.at_once)
+    if payload.user_agents:
+        pc.set_user_agents(payload.user_agents)
     return get_proxy_checker(db)
 
 
@@ -307,6 +319,8 @@ def _direct_state(db: Session, project: Project) -> dict:
         # Domain → its AMP domain(s) of the day, which ride along.
         "amp": {d: amp[d] for d in project_domains if d in amp},
         "last_at": last[0] if last else None,
+        # Whose user agent: the one checked with the last time, else Google's.
+        "engine": pc.ua_engine(project.direct_check_engine),
         "connected": pc.connection_status()["connected"],
         # The project's sends running now, of any kind: one press at a time.
         "sending": pc.in_progress(project.id),
@@ -338,6 +352,8 @@ class DirectCheckRunIn(BaseModel):
     #: The domains and GEOs picked on the page. null = all.
     domains: list[str] | None = None
     geos: list[str] | None = None
+    #: Whose user agent (pc.UA_ENGINES). Omitted = the last one chosen.
+    engine: str | None = None
 
 
 @router.post("/projects/{project_id}/direct-check/run")
@@ -357,6 +373,10 @@ async def run_direct_check(project_id: int, payload: DirectCheckRunIn | None = N
         geos = _known_geos(db, project, geos)
     project.direct_check_domains = None if domains is None else pc.direct_domains(project.domains or [], domains)
     project.direct_check_geos = geos
+    if payload is not None and payload.engine is not None:
+        if payload.engine not in pc.UA_ENGINES:
+            raise HTTPException(400, f"The user agent must be one of {', '.join(pc.UA_ENGINES)}")
+        project.direct_check_engine = payload.engine
     db.commit()
     try:
         sent = await run_in_threadpool(
@@ -385,9 +405,11 @@ def _period(db: Session, project: Project, start: str | None,
         query = query.filter(DomainProxyCheckLog.checked_at >= since)
     if until is not None:
         query = query.filter(DomainProxyCheckLog.checked_at < until)
-    newest: dict[tuple[str, str], DomainProxyCheckLog] = {}
+    # The newest per user agent: a Yandex check and a Google one of the same
+    # domain are two answers, neither standing in for the other.
+    newest: dict[tuple[str, str, str], DomainProxyCheckLog] = {}
     for c in query.order_by(DomainProxyCheckLog.checked_at.desc(), DomainProxyCheckLog.id.desc()).all():
-        newest.setdefault((c.geo, c.domain), c)
+        newest.setdefault((c.geo, c.domain, blocks.ua_of(c.engine)), c)
     # Which of those answers came from a check without a SERP: such a domain
     # may stand nowhere, and the page says why it is listed all the same.
     sent_ids = list({c.delivery_id for c in newest.values() if c.delivery_id is not None})
@@ -396,15 +418,15 @@ def _period(db: Session, project: Project, start: str | None,
         direct_ids |= {d for (d,) in db.query(ToolDelivery.id).filter(
             ToolDelivery.id.in_(sent_ids[i:i + 400]), ToolDelivery.trigger.in_(pc.NO_SERP_TRIGGERS)).all()}
     checks = [
-        {"geo": c.geo, "domain": c.domain, "main_domain": c.main_domain, "statuses": c.statuses,
+        {"geo": geo, "domain": domain, "ua": ua, "main_domain": c.main_domain, "statuses": c.statuses,
          "checked_at": c.checked_at, "direct": c.delivery_id in direct_ids}
-        for c in newest.values()
+        for (geo, domain, ua), c in newest.items()
     ]
 
     upto = until or now
     back = (since or upto) - timedelta(days=blocks.STANDING_DAYS)
     positions, geos = project_positions(project.id, back.isoformat(), upto.isoformat(), db), pc.project_geos(db, project)
-    return (blocks.in_serps(positions, geos), checks, until is None or until > now,
+    return (blocks.by_ua(blocks.in_serps(positions, geos)), checks, until is None or until > now,
             blocks.engines_read(positions, geos))
 
 
@@ -417,17 +439,19 @@ def _with_amp_dates(db: Session, project: Project, amp_rows: list[dict]) -> None
         r["amp_period"] = as_dates(periods.get(r["domain"]))
 
 
-def _last_checks(db: Session, project: Project, domains: set[str]) -> dict[tuple[str, str], datetime]:
-    """(country, domain) → when a proxy last reported on it, in any period."""
-    out: dict[tuple[str, str], datetime] = {}
+def _last_checks(db: Session, project: Project, domains: set[str]) -> dict[tuple[str, str, str], datetime]:
+    """(country, domain, user agent) → when a proxy last reported on it, in any period."""
+    out: dict[tuple[str, str, str], datetime] = {}
     names = sorted(domains)
     for i in range(0, len(names), 400):
-        for geo, domain, at in (
-            db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, func.max(DomainProxyCheckLog.checked_at))
+        for geo, domain, engine, at in (
+            db.query(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, DomainProxyCheckLog.engine,
+                     func.max(DomainProxyCheckLog.checked_at))
             .filter(DomainProxyCheckLog.project_id == project.id, DomainProxyCheckLog.domain.in_(names[i:i + 400]))
-            .group_by(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain)
+            .group_by(DomainProxyCheckLog.geo, DomainProxyCheckLog.domain, DomainProxyCheckLog.engine)
         ):
-            out[(geo, domain)] = at
+            k = (geo, domain, blocks.ua_of(engine))
+            out[k] = max(at, out.get(k, at))
     return out
 
 
@@ -459,24 +483,25 @@ def project_blocks(
     sending = set(pc.send_geos(db, project))
     # The last time each domain went to the Proxy Checker for each country, and
     # how that went — the reason behind a row no proxy has reported on.
-    last_send: dict[tuple[str, str], dict] = {}
+    last_send: dict[tuple[str, str, str], dict] = {}
     recent = (db.query(ToolDelivery)
               .filter(ToolDelivery.tool == pc.TOOL, ToolDelivery.project_id == project.id,
                       ToolDelivery.trigger.notin_(pc.APART))
               .order_by(ToolDelivery.sent_at.desc(), ToolDelivery.id.desc()).limit(500).all())
     for d in recent:
         for domain in d.domains or []:
-            last_send.setdefault((d.geo, domain), {"at": d.sent_at, "ok": d.ok, "status_code": d.status_code})
+            last_send.setdefault((d.geo, domain, blocks.ua_of(d.engine)),
+                                 {"at": d.sent_at, "ok": d.ok, "status_code": d.status_code})
 
     everything = rows + amp_rows
     for r in everything:
         r["sending"] = r["geo"] in sending
-        r["last_send"] = last_send.get((r["geo"], r["domain"]))
+        r["last_send"] = last_send.get((r["geo"], r["domain"], blocks.ua_of(r.get("ua"))))
     # A row without an answer in the PERIOD may have one outside it: "the answer
     # says nothing about it" would be untrue of a domain checked the day before.
     answered = _last_checks(db, project, {r["domain"] for r in everything if not r["proxies"]})
     for r in everything:
-        r["last_check"] = None if r["proxies"] else answered.get((r["geo"], r["domain"]))
+        r["last_check"] = None if r["proxies"] else answered.get((r["geo"], r["domain"], blocks.ua_of(r.get("ua"))))
     has_real = any(r["proxies"] for r in everything)
     if demo:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -514,7 +539,7 @@ def project_blocks_failing(
     INSIDE the period. See blocks.overview_list."""
     project = _project(db, project_id)
     standing, checks, _reaches_today, read = _period(db, project, start, end)
-    by_key = {(r["geo"], r["domain"]): r for r in standing}
+    by_key = {(r["geo"], r["domain"], r["ua"]): r for r in standing}
     # Today's AMP domains only: the ones the rotators named last.
     current = {host for hosts in pc.amp_of(db, project.id).values() for host in hosts}
     out = blocks.overview_list(checks, by_key, current, read)

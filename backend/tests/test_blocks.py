@@ -5,10 +5,16 @@ by each proxy")."""
 from datetime import datetime
 
 from app.blocks import (
-    DEMO_NOT_PASS, NOT_PASS, PASS, UNCHECKED, amp_rows, counts, demo_statuses, engines_read, in_serps,
+    DEMO_NOT_PASS, NOT_PASS, PASS, UNCHECKED, amp_rows, by_ua, counts, demo_statuses, engines_read, in_serps,
     kind_of, not_passing, ordered, overview_list, period_rows, proxies_by_geo,
 )
 from app.proxy_checker import add_amp, read_answer
+
+
+def keyed(rows):
+    """Where each domain stands, as the router hands it on: a row per
+    (country, domain, user agent) — see blocks.by_ua."""
+    return {(r["geo"], r["domain"], r["ua"]): r for r in by_ua(rows)}
 
 
 def serp(engine, country, rows):
@@ -224,12 +230,13 @@ class TestNoAmpInYandex:
     """User, 2026-11-29: "We do not use AMP for Yandex. Yandex does not
     support it." A visitor from a Yandex SERP lands on the site itself."""
 
-    STANDING = in_serps(TWO_ENGINES, ["KZ"])
-    BY_KEY = {(r["geo"], r["domain"]): r for r in STANDING}
+    STANDING = by_ua(in_serps(TWO_ENGINES, ["KZ"]))
+    BY_KEY = keyed(STANDING)
     DOWN = {"KZ - Provider A": "FAIL"}
 
-    def check(self, domain, main_domain=None):
-        return {"geo": "KZ", "domain": domain, "main_domain": main_domain, "statuses": self.DOWN, "checked_at": TUE}
+    def check(self, domain, main_domain=None, ua="google"):
+        return {"geo": "KZ", "domain": domain, "main_domain": main_domain, "statuses": self.DOWN, "checked_at": TUE,
+                "ua": ua}
 
     def test_a_site_only_yandex_shows_brings_no_amp_domain(self):
         assert [r["domain"] for r in amp_rows(self.STANDING, TWO_AMP)] == ["amp-site.example"]
@@ -251,9 +258,13 @@ class TestNoAmpInYandex:
             # Its site is only in Yandex: listed, as it was checked, with no standing.
             assert (got["amp-yandex-only.example"]["best_position"], got["amp-yandex-only.example"]["engines"]) == (None, [])
 
-    def test_the_site_itself_keeps_both_engines(self):
+    def test_the_site_stands_where_the_engine_of_its_user_agent_shows_it(self):
         main, _amp = not_passing([self.check("site.kz")], self.BY_KEY)
-        assert (main[0]["best_position"], main[0]["engines"]) == (1, ["google", "yandex"])
+        assert (main[0]["best_position"], main[0]["engines"], main[0]["ua"]) == (9, ["google"], "google")
+        main, _amp = not_passing([self.check("site.kz", ua="yandex")], self.BY_KEY)
+        assert (main[0]["best_position"], main[0]["engines"], main[0]["ua"]) == (1, ["yandex"], "yandex")
+        # Both engines' standing stays on the row, for the "also in" note.
+        assert set(main[0]["by_engine"]) == {"google", "yandex"}
 
     def test_sending_brings_only_the_amp_domains_of_what_google_showed(self):
         found = {"KZ": ["site.kz", "yandex-only.kz"]}
@@ -268,7 +279,7 @@ class TestNotPassingInAPeriod:
     the user select the date to see the domains that do not pass in Blocks").
     The period is about when the proxies answered."""
 
-    STANDING = {(r["geo"], r["domain"]): r for r in in_serps(POSITIONS, ["KG", "KZ"])}
+    STANDING = keyed(in_serps(POSITIONS, ["KG", "KZ"]))
     OK = {"KG - Provider A": "PASS", "KG - Provider B": "PASS"}
     DOWN = {"KG - Provider A": "PASS", "KG - Provider B": "FAIL"}
 
@@ -320,7 +331,7 @@ class TestTheBlocksTabForAPeriod:
     Every domain in the SERPs is a row; its statuses are the proxies' newest
     answer inside the period, or nothing."""
 
-    STANDING = in_serps(POSITIONS, ["KG", "KZ"])
+    STANDING = by_ua(in_serps(POSITIONS, ["KG", "KZ"]))
     OK = {"KG - Provider A": "PASS", "KG - Provider B": "PASS"}
     DOWN = {"KG - Provider A": "PASS", "KG - Provider B": "FAIL"}
 
@@ -328,7 +339,14 @@ class TestTheBlocksTabForAPeriod:
         return {"geo": geo, "domain": domain, "main_domain": main_domain, "statuses": statuses, "checked_at": when}
 
     def by_key(self, rows):
-        return {(r["geo"], r["domain"]): r for r in rows}
+        """The rows of Google's user agent — the one the checks here were made with."""
+        return {(r["geo"], r["domain"]): r for r in rows if r["ua"] == "google"}
+
+    def test_a_check_with_one_user_agent_says_nothing_of_the_other(self):
+        main, _amp = period_rows(self.STANDING, [self.check(self.STANDING[0]["domain"], self.DOWN)], {})
+        # The domain Yandex shows too has a row of Yandex's user agent, unanswered.
+        (yandex,) = [r for r in main if r["ua"] == "yandex"]
+        assert (yandex["kind"], yandex["engines"], yandex["best_position"]) == (UNCHECKED, ["yandex"], 2)
 
     def test_every_domain_in_the_serps_is_a_row_checked_or_not(self):
         main, amp = period_rows(self.STANDING, [self.check("zazino.kg", self.DOWN)], {})
@@ -398,7 +416,7 @@ class TestAmpDomainsInTheSerpsThemselves:
     its main domain is on that page (user, 2026-10-13: "Yes, send them and
     show in Blocks")."""
 
-    STANDING = in_serps(AMP_POSITIONS, ["KG"])
+    STANDING = by_ua(in_serps(AMP_POSITIONS, ["KG"]))
     DOWN = {"KG - Provider A": "PASS", "KG - Provider B": "FAIL"}
 
     def check(self, domain, statuses, main_domain=None):
@@ -436,7 +454,7 @@ class TestAmpDomainsInTheSerpsThemselves:
         assert (old["own_standing"], old["best_position"], old["main_domain"]) == (False, 5, "zazino.kg")
 
     def test_what_did_not_pass_takes_the_amp_domains_own_standing_when_it_has_one(self):
-        by_key = {(r["geo"], r["domain"]): r for r in self.STANDING}
+        by_key = keyed(self.STANDING)
         checks = [self.check("amp-shown.example", self.DOWN, "zazino.kg"),
                   self.check("amp-old.example", self.DOWN, "zazino.kg"),
                   self.check("zazino.kg", self.DOWN)]
@@ -451,7 +469,7 @@ class TestAmpDomainsInTheSerpsThemselves:
 class TestOverviewListHasTodaysAmpDomainsOnly:
     """User, 2026-11-29: "in Обзор … show only the today's AMPs"."""
 
-    STANDING = {(r["geo"], r["domain"]): r for r in in_serps(AMP_POSITIONS, ["KG"])}
+    STANDING = keyed(in_serps(AMP_POSITIONS, ["KG"]))
     DOWN = {"KG - Provider A": "FAIL"}
 
     def check(self, domain, main_domain=None):
@@ -488,7 +506,7 @@ class TestWhatAnEnginesEmptyListMeans:
     OK = {"KZ - Provider A": "PASS"}
 
     def engines(self, positions, checks=(), geos=("KZ",)):
-        standing = {(r["geo"], r["domain"]): r for r in in_serps(positions, list(geos))}
+        standing = keyed(in_serps(positions, list(geos)))
         return overview_list(list(checks), standing, set(), engines_read(positions, list(geos)))["engines"]
 
     def serp(self, engine, hits, geo="kz"):

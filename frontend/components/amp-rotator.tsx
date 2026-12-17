@@ -9,7 +9,7 @@ import { useT } from "@/lib/i18n";
 import { Button, Callout, Card, Empty, Pill, SectionTitle, inputClass } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { ampCells, ampCheckCounts, endpointState, isToday, notSwitched } from "@/lib/amp-today";
-import { localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
+import { UaSelect, UaTag, localToUtcTime, utcToLocalTime } from "@/components/proxy-checker";
 import { RangePicker } from "@/components/range-picker";
 import { useFirstRows } from "@/components/first-rows";
 import { ampNotTodays, ampPeriodText } from "@/lib/amp-period";
@@ -447,6 +447,7 @@ function AmpCheckScheduleBox({ projectId, endpoints }: { projectId: number; endp
   const [s, setS] = useState<AmpCheckSchedule | null>(null);
   const [on, setOn] = useState(false);
   const [time, setTime] = useState("");
+  const [engine, setEngine] = useState("google");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -454,13 +455,14 @@ function AmpCheckScheduleBox({ projectId, endpoints }: { projectId: number; endp
     setS(next);
     setOn(next.enabled);
     setTime(utcToLocalTime(next.time) || "12:00");
+    setEngine(next.engine ?? "google");
   }
   useEffect(() => {
     api.getAmpCheckSchedule(projectId).then(take).catch(() => setS(null));
   }, [projectId]);
   if (!s) return null;
 
-  const dirty = on !== s.enabled || (on && localToUtcTime(time) !== s.time);
+  const dirty = on !== s.enabled || (on && (localToUtcTime(time) !== s.time || engine !== s.engine));
   // The rotators' latest time, on the user's clock: a check before it would
   // check the AMP domains of the day before.
   const rotator = endpoints.map(e => utcToLocalTime(e.time)).filter(Boolean).sort().pop();
@@ -469,7 +471,7 @@ function AmpCheckScheduleBox({ projectId, endpoints }: { projectId: number; endp
   async function save() {
     setBusy(true); setMsg(null);
     try {
-      take(await api.setAmpCheckSchedule(projectId, { enabled: on, time: localToUtcTime(time) }));
+      take(await api.setAmpCheckSchedule(projectId, { enabled: on, time: localToUtcTime(time), engine }));
       setMsg({ ok: true, text: x.schedSaved });
     } catch (e: any) {
       setMsg({ ok: false, text: e?.message ?? String(e) });
@@ -494,6 +496,7 @@ function AmpCheckScheduleBox({ projectId, endpoints }: { projectId: number; endp
             />
           </label>
         )}
+        {on && <UaSelect value={engine} onChange={v => { setEngine(v); setMsg(null); }} />}
         <Button variant="primary" size="sm" disabled={busy || !dirty} onClick={save}>{t.common.save}</Button>
         {msg && <span className={msg.ok ? HINT : "text-xs text-red-700 dark:text-red-400"}>{msg.text}</span>}
       </div>
@@ -675,21 +678,30 @@ export function ProjectAmpCard({ projectId }: { projectId: number }) {
                     {checks && (
                       <td className={`${TD} text-xs`}>
                         <div className="space-y-1">
-                          {ampCells(checks, r.amp_domain).map(({ geo, check }) => (
-                            <div key={geo} className="flex flex-wrap items-center gap-1.5">
-                              <span className="w-6 font-mono text-slate-600 dark:text-slate-400">{geo}</span>
-                              {!check || check.kind === "unchecked" ? <span className={HINT}>{x.checkUnchecked}</span> : (
-                                <>
-                                  <Pill tone={check.kind === "not_pass" ? "bad" : "good"}>
-                                    {check.kind === "not_pass" ? x.checkNotPass(check.failing.length, check.proxies) : x.checkPass}
-                                  </Pill>
-                                  <span className={HINT}>
-                                    {check.failing.length > 0 && <>{check.failing.join(", ")} · </>}{clock(check.checked_at)}
-                                    {check.via && <> · {t.tools.proxyChecker.trigger[check.via] ?? check.via}</>}
-                                  </span>
-                                </>
-                              )}
-                            </div>
+                          {ampCells(checks, r.amp_domain).flatMap(({ geo, checks: answers }) => (
+                            answers.length === 0 ? [
+                              <div key={geo} className="flex flex-wrap items-center gap-1.5">
+                                <span className="w-6 font-mono text-slate-600 dark:text-slate-400">{geo}</span>
+                                <span className={HINT}>{x.checkUnchecked}</span>
+                              </div>,
+                            ] : answers.map(({ ua, check }) => (
+                              // One line per user agent it was opened with.
+                              <div key={`${geo}|${ua}`} className="flex flex-wrap items-center gap-1.5">
+                                <span className="w-6 font-mono text-slate-600 dark:text-slate-400">{geo}</span>
+                                <UaTag ua={ua} />
+                                {check.kind === "unchecked" ? <span className={HINT}>{x.checkUnchecked}</span> : (
+                                  <>
+                                    <Pill tone={check.kind === "not_pass" ? "bad" : "good"}>
+                                      {check.kind === "not_pass" ? x.checkNotPass(check.failing.length, check.proxies) : x.checkPass}
+                                    </Pill>
+                                    <span className={HINT}>
+                                      {check.failing.length > 0 && <>{check.failing.join(", ")} · </>}{clock(check.checked_at)}
+                                      {check.via && <> · {t.tools.proxyChecker.trigger[check.via] ?? check.via}</>}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            ))
                           ))}
                         </div>
                       </td>

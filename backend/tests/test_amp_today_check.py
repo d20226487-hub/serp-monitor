@@ -86,10 +86,10 @@ def test_the_newest_answer_is_shown_whichever_send_it_came_with(Session):
         answer("daily", 5, "PASS")               # one before it: does not
         db.commit()
         out = router.project_amp_checks(pid, "2026-12-15T19:00:00", "2026-12-16T19:00:00", db)
-        one = out["checks"]["amp-one.example"]["KG"]
+        one = out["checks"]["amp-one.example"]["KG"]["google"]
         assert (one["kind"], one["via"]) == ("not_pass", "after_run")
         early = router.project_amp_checks(pid, "2026-12-15T19:00:00", "2026-12-16T08:00:00", db)
-        assert early["checks"]["amp-one.example"]["KG"]["via"] == pc.AMP_TRIGGER
+        assert early["checks"]["amp-one.example"]["KG"]["google"]["via"] == pc.AMP_TRIGGER
 
 
 def test_turning_it_on_needs_a_time_and_schedules_it(Session, monkeypatch):

@@ -62,6 +62,45 @@ _ORDER = {NOT_PASS: 0, UNCHECKED: 1, PASS: 2}
 #: site — and stands where the site stands in Google, never in Yandex.
 AMP_ENGINE = "google"
 
+#: The engines with a user agent of their own at the Proxy Checker (user,
+#: 2026-12-17: "specify user agents per search engines"); a SERP of any other
+#: engine is checked with Google's. A row is one (country, domain, user
+#: agent): a domain both engines show is checked once with each — "send the
+#: same domain separately for Yandex and Google" — and each answer is its own
+#: row, `ua`, beside that engine's standing. See proxy_checker.
+UA_ENGINES = ("google", "yandex")
+DEFAULT_UA = "google"
+
+
+def ua_of(engine: str | None) -> str:
+    """Whose user agent a check of `engine` goes with; none / an answer from
+    before the choice: Google's (the Proxy Checker's own, as then)."""
+    return engine if engine in UA_ENGINES else DEFAULT_UA
+
+
+def by_ua(standing: list[dict]) -> list[dict]:
+    """in_serps rows, each once per user agent its engines go with — a domain
+    Google and Yandex both show is two rows — with that engine's standing
+    (by_engine keeps all of them, for the "also in" note) and `ua` set."""
+    out: list[dict] = []
+    for r in standing:
+        groups: dict[str, list[str]] = {}
+        for e in r["engines"]:
+            groups.setdefault(ua_of(e), []).append(e)
+        for ua, engines in sorted(groups.items()):
+            per = [(e, r["by_engine"][e]) for e in engines if e in r.get("by_engine", {})]
+            if not per:
+                out.append({**r, "engines": engines, "ua": ua})
+                continue
+            best_engine, best = min(per, key=lambda p: (p[1]["best_position"] is None, p[1]["best_position"] or 0))
+            seen = [s["last_seen"] for _, s in per if s.get("last_seen") is not None]
+            out.append({**r, "engines": engines, "ua": ua,
+                        "keywords": sum(s["keywords"] for _, s in per),
+                        "best_position": best["best_position"], "best_keyword": best["best_keyword"],
+                        "best_engine": best_engine, "last_seen": max(seen) if seen else None})
+    return out
+
+
 #: Demo only. Named so that nobody takes them for the Proxy Checker's own.
 DEMO_PROXIES = ("Demo 1", "Demo 2", "Demo 3")
 DEMO_NOT_PASS = "FAIL"
@@ -150,7 +189,8 @@ def amp_rows(rows: list[dict], amp: dict[str, list[str]]) -> list[dict]:
     """
     out: list[dict] = []
     for r in rows:
-        g = amp_standing(r)
+        # A row of another user agent's: its site's Google row brings it.
+        g = amp_standing(r) if ua_of(r.get("ua")) == AMP_ENGINE else None
         if g is None:
             continue
         for host in amp.get(r["domain"], []):
@@ -191,45 +231,50 @@ def period_rows(standing: list[dict], checks: list[dict],
     a SERP shows the AMP domain itself, or else its main domain's in Google
     (amp_standing — Yandex has no AMP).
     """
-    sites = [r for r in standing if not r.get("main_domain")]
-    amp_found = {(r["geo"], r["domain"]): r for r in standing if r.get("main_domain")}
-    by_key = {(r["geo"], r["domain"]): r for r in sites}
-    main_checks = {(c["geo"], c["domain"]): c for c in checks if not c.get("main_domain")}
-    amp_checks = {(c["geo"], c["domain"]): c for c in checks if c.get("main_domain")}
+    def key(r: dict) -> tuple[str, str, str]:
+        return r["geo"], r["domain"], ua_of(r.get("ua"))
 
-    def empty(geo: str, domain: str) -> dict:
+    sites = [r for r in standing if not r.get("main_domain")]
+    amp_found = {key(r): r for r in standing if r.get("main_domain")}
+    by_key = {key(r): r for r in sites}
+    main_checks = {key(c): c for c in checks if not c.get("main_domain")}
+    amp_checks = {key(c): c for c in checks if c.get("main_domain")}
+
+    def empty(geo: str, domain: str, ua: str) -> dict:
         return {"geo": geo, "domain": domain, "keywords": None, "engines": [], "best_position": None,
-                "best_keyword": None, "best_engine": None, "last_seen": None, "by_engine": {}}
+                "best_keyword": None, "best_engine": None, "last_seen": None, "by_engine": {}, "ua": ua}
 
     def with_check(row: dict, check: dict | None) -> dict:
         proxies = dict(check["statuses"] or {}) if check else None
         return {**row, "proxies": proxies or None, "checked_at": check["checked_at"] if check else None,
                 "kind": kind_of(proxies), "direct": bool(check and check.get("direct"))}
 
-    main = [with_check(r, main_checks.get((r["geo"], r["domain"]))) for r in sites]
-    main += [with_check(empty(*key), c) for key, c in main_checks.items() if key not in by_key]
+    main = [with_check(r, main_checks.get(key(r))) for r in sites]
+    main += [with_check(empty(*k), c) for k, c in main_checks.items() if k not in by_key]
 
     amp: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-    for (geo, domain), c in amp_checks.items():
-        own = amp_found.get((geo, domain))
-        site = own or amp_standing(by_key.get((geo, c["main_domain"]))) or empty(geo, c["main_domain"])
+    seen: set[tuple[str, str, str]] = set()
+    for (geo, domain, ua), c in amp_checks.items():
+        own = amp_found.get((geo, domain, ua))
+        # An AMP domain stands where its site stands in Google (amp_standing).
+        site = own or amp_standing(by_key.get((geo, c["main_domain"], AMP_ENGINE))) or empty(geo, c["main_domain"], ua)
         amp.append(with_check(
-            {**site, "domain": domain, "main_domain": c["main_domain"], "own_standing": own is not None}, c))
-        seen.add((geo, domain))
+            {**site, "domain": domain, "main_domain": c["main_domain"], "own_standing": own is not None, "ua": ua}, c))
+        seen.add((geo, domain, ua))
     # In the SERPs themselves, and no proxy has answered about them in the period.
-    for key, r in amp_found.items():
-        if key not in seen:
+    for k, r in amp_found.items():
+        if k not in seen:
             amp.append(with_check({**r, "own_standing": True}, None))
-            seen.add(key)
-    # Today's AMP domain of a domain in the SERPs, likewise unanswered.
+            seen.add(k)
+    # Today's AMP domain of a domain in Google's SERPs, likewise unanswered —
+    # with Google's user agent, as it goes.
     for r in amp_rows(sites, amp_now):
-        if (r["geo"], r["domain"]) not in seen:
-            amp.append(with_check({**r, "own_standing": False}, None))
+        if (r["geo"], r["domain"], AMP_ENGINE) not in seen:
+            amp.append(with_check({**r, "own_standing": False, "ua": AMP_ENGINE}, None))
     return ordered(main), ordered(amp)
 
 
-def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tuple[list[dict], list[dict]]:
+def not_passing(checks: list[dict], standing: dict[tuple[str, str, str], dict]) -> tuple[list[dict], list[dict]]:
     """What did not pass in a period: (main rows, AMP rows).
 
     `checks` are the newest answers INSIDE the period, one per (country,
@@ -239,8 +284,8 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
     passed on Wednesday is not listed for the week, and one checked today is
     today's whenever its SERP was read.
 
-    `standing` says where a domain ranks in a country (in_serps rows by
-    (country, domain)): a project domain, or an AMP domain a SERP shows
+    `standing` says where a domain ranks in a country (by_ua rows by
+    (country, domain, ua)): a project domain, or an AMP domain a SERP shows
     itself. An AMP row takes its own when it has one (`own_standing`), else
     its main domain's in Google (amp_standing). A check of a domain with no standing on record is
     still listed — it was sent because a SERP showed it — with that part
@@ -253,10 +298,11 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
         if kind_of(proxies) != NOT_PASS:
             continue
         site = check.get("main_domain")
-        own = standing.get((check["geo"], check["domain"]))
-        where = own or (amp_standing(standing.get((check["geo"], site))) if site else None) or {}
+        ua = ua_of(check.get("ua"))
+        own = standing.get((check["geo"], check["domain"], ua))
+        where = own or (amp_standing(standing.get((check["geo"], site, AMP_ENGINE))) if site else None) or {}
         row = {
-            "geo": check["geo"], "domain": check["domain"],
+            "geo": check["geo"], "domain": check["domain"], "ua": ua,
             "keywords": where.get("keywords"), "engines": where.get("engines") or [],
             "best_position": where.get("best_position"), "best_keyword": where.get("best_keyword"),
             "best_engine": where.get("best_engine"), "last_seen": where.get("last_seen"),
@@ -275,7 +321,7 @@ def not_passing(checks: list[dict], standing: dict[tuple[str, str], dict]) -> tu
 OVERVIEW_ENGINES = ("google", "yandex")
 
 
-def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
+def overview_list(checks: list[dict], standing: dict[tuple[str, str, str], dict],
                   current_amp: set[str], read: set[str] | frozenset = frozenset()) -> dict:
     """The Overview's list for a period: not_passing, and the counts the card
     words its state with.
@@ -294,7 +340,7 @@ def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
     the period. Main domains only; one in two countries counts in each.
     """
     main, amp = not_passing(checks, standing)
-    checked = {(c["geo"], c["domain"]) for c in checks}
+    checked = {(c["geo"], c["domain"], ua_of(c.get("ua"))) for c in checks}
     engines = {e: {"read": e in read, "in_serps": 0, "checked": 0} for e in (*OVERVIEW_ENGINES, *sorted(read))}
     for key, r in standing.items():
         if r.get("main_domain"):
@@ -320,27 +366,29 @@ def overview_list(checks: list[dict], standing: dict[tuple[str, str], dict],
     }
 
 
-def amp_checks(newest: dict[tuple[str, str], tuple],
+def amp_checks(newest: dict[tuple, tuple],
                send_geos: list[str]) -> dict:
     """How each AMP domain did in each country, by its newest answer (user,
     2026-12-15: "show which AMP domains is blocked inside the Today's AMP
-    section"): {"geos": [...], "checks": {domain: {geo: {"kind", "failing",
-    "proxies", "checked_at"}}}}. `kind` as kind_of — the Blocks tab's and the
+    section"): {"geos": [...], "checks": {domain: {geo: {ua: {"kind",
+    "failing", "proxies", "checked_at", "via"}}}}} — one per user agent the
+    domain was opened with, keyed (geo, domain[, ua]) in `newest` (no ua:
+    Google's). `kind` as kind_of — the Blocks tab's and the
     Overview's word for it; `failing` = the proxies that did not say PASS;
     `via` = the send it came with (its trigger), when the value has a third
     element: (statuses, checked_at[, trigger]).
     The countries are the ones sends go to, then any other an answer came
     from; a domain with no answer in one of them was not checked there."""
     checks: dict[str, dict[str, dict]] = {}
-    for (geo, domain), (statuses, at, *via) in newest.items():
-        checks.setdefault(domain, {})[geo] = {
+    for (geo, domain, *ua), (statuses, at, *via) in newest.items():
+        checks.setdefault(domain, {}).setdefault(geo, {})[ua_of(ua[0] if ua else None)] = {
             "kind": kind_of(statuses),
             "failing": sorted(name for name, s in (statuses or {}).items() if not passed(s)),
             "proxies": len(statuses or {}),
             "checked_at": at,
             "via": via[0] if via else None,
         }
-    geos = list(dict.fromkeys([*send_geos, *sorted({geo for geo, _ in newest})]))
+    geos = list(dict.fromkeys([*send_geos, *sorted({k[0] for k in newest})]))
     return {"geos": geos, "checks": checks}
 
 
@@ -385,7 +433,7 @@ def ordered(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: (
         _ORDER[r["kind"]], -not_passing(r),
         r["best_position"] if r["best_position"] is not None else 10_000,
-        r["geo"], r["domain"],
+        r["geo"], r["domain"], r.get("ua") or "",
     ))
 
 
